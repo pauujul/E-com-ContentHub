@@ -54,7 +54,7 @@ export default function LoginPage() {
         }
       }, 600);
     } catch (err) {
-      setErrorMsg(err.message || 'Terjadi kesalahan saat login.');
+      setErrorMsg(err.response?.data?.message || err.message || 'Terjadi kesalahan saat login.');
     } finally {
       setLoading(false);
     }

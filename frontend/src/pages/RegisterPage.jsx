@@ -74,7 +74,7 @@ export default function RegisterPage() {
         }
       }, 1200);
     } catch (err) {
-      setErrorMsg(err.message || 'Terjadi kesalahan saat pendaftaran.');
+      setErrorMsg(err.response?.data?.message || err.message || 'Terjadi kesalahan saat pendaftaran.');
     } finally {
       setLoading(false);
     }

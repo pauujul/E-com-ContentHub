@@ -459,18 +459,37 @@ app.post('/api/auth/login', async (req, res) => {
 // POST /api/auth/register
 app.post('/api/auth/register', async (req, res) => {
   try {
-    const { name, email, password, phone = '', role = 'customer', business_name = 'UMKM Mitra ContentHub', industry = 'Kuliner & F&B', avatar_url = null, email_notifications_enabled = true } = req.body;
+    const {
+      name,
+      email,
+      password,
+      phone = '',
+      role = 'customer',
+      business_name = 'UMKM Mitra ContentHub',
+      industry = 'Kuliner & F&B',
+      avatar_url = null,
+      email_notifications_enabled = true,
+    } = req.body;
 
-    if (!name || !email || !password) {
+    const cleanName = String(name ?? '').trim();
+    const cleanEmail = String(email ?? '').trim().toLowerCase();
+    const rawPassword = String(password ?? '');
+
+    if (!cleanName || !cleanEmail || !rawPassword) {
       return res.status(400).json({ success: false, message: 'Nama lengkap, email, dan kata sandi wajib diisi.' });
     }
 
-    const existing = await db.query('SELECT id FROM users WHERE LOWER(email) = LOWER($1)', [email.trim()]);
+    const cleanRole = ['customer', 'admin', 'editor'].includes(role) ? role : 'customer';
+    const cleanPhone = String(phone ?? '').trim();
+    const cleanBusinessName = String(business_name ?? '').trim() || 'UMKM Mitra ContentHub';
+    const cleanIndustry = String(industry ?? '').trim() || 'Kuliner & F&B';
+
+    const existing = await db.query('SELECT id FROM users WHERE LOWER(email) = LOWER($1)', [cleanEmail]);
     if (existing.rows.length > 0) {
       return res.status(409).json({ success: false, message: 'Alamat email ini sudah terdaftar. Silakan gunakan email lain atau login.' });
     }
 
-    const hashedPassword = hashPassword(password);
+    const hashedPassword = hashPassword(rawPassword);
     const defaultAvatar = avatar_url || 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=200&h=200&fit=crop';
     const notificationsAllowed = email_notifications_enabled !== false;
 
@@ -478,15 +497,30 @@ app.post('/api/auth/register', async (req, res) => {
       `INSERT INTO users (name, email, password, role, phone, business_name, industry, avatar_url, email_verified, email_notifications_enabled, created_at, updated_at)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, TRUE, $9, NOW(), NOW())
        RETURNING id, name, email, role, phone, business_name, industry, avatar_url, email_notifications_enabled, created_at`,
-      [name.trim(), email.trim().toLowerCase(), hashedPassword, role, phone.trim(), business_name.trim(), industry.trim(), defaultAvatar, notificationsAllowed]
+      [cleanName, cleanEmail, hashedPassword, cleanRole, cleanPhone, cleanBusinessName, cleanIndustry, defaultAvatar, notificationsAllowed]
     );
 
     const newUser = insertResult.rows[0];
 
-    // Trigger Welcome Email Notification via SMTP service
-    const welcomeSubject = `Selamat Datang di ContentHub, ${newUser.name}!`;
-    const welcomeBody = `Halo ${newUser.name},\n\nSelamat datang di ContentHub! Akun Anda untuk bisnis "${newUser.business_name}" telah aktif.\nNikmati kalender konten interaktif, puluhan template Canva siap pakai, dan otomatisasi penjadwalan konten sekarang juga.\n\nSalam,\nTim ContentHub (Amigos Team)`;
-    sendEmailNotification(newUser.email, welcomeSubject, welcomeBody, 'welcome');
+    // Trigger Welcome Email Notification via SMTP service (wajib await agar tidak terpotong di Vercel Serverless)
+    let welcomeEmailSent = false;
+    if (notificationsAllowed) {
+      try {
+        const welcomeSubject = `Selamat Datang di ContentHub, ${newUser.name}!`;
+        const welcomeBody = `Halo ${newUser.name},\n\nSelamat datang di ContentHub! Akun Anda untuk bisnis "${newUser.business_name}" telah aktif.\nNikmati kalender konten interaktif, puluhan template Canva siap pakai, dan otomatisasi penjadwalan konten sekarang juga.\n\nSalam,\nTim ContentHub (Amigos Team)`;
+        const welcomeHtml = generateEmailHtml({
+          title: 'Selamat Datang di ContentHub!',
+          subtitle: 'Akun workspace editorial UMKM Anda telah aktif.',
+          name: newUser.name,
+          bodyContent: `Akun Anda untuk usaha <strong>${escapeHtml(newUser.business_name)}</strong> (${escapeHtml(newUser.email)}) telah resmi terdaftar.<br><br>Sekarang Anda dapat menyusun kalender konten, memilih template Canva siap pakai, dan menerima konfirmasi serta pengingat jadwal langsung ke email Anda.`,
+          footerNote: 'Terima kasih telah bergabung bersama ContentHub by Amigos Team.',
+        });
+        const mailRes = await sendEmailNotification(newUser.email, welcomeSubject, welcomeBody, 'welcome', welcomeHtml);
+        welcomeEmailSent = Boolean(mailRes?.delivered);
+      } catch (mailErr) {
+        console.warn('⚠️  Peringatan pengiriman welcome email:', mailErr.message);
+      }
+    }
 
     const tokenPayload = { id: newUser.id, name: newUser.name, email: newUser.email, role: newUser.role, issuedAt: Date.now() };
     const token = Buffer.from(JSON.stringify(tokenPayload)).toString('base64');
@@ -494,10 +528,14 @@ app.post('/api/auth/register', async (req, res) => {
     res.status(201).json({
       success: true,
       message: `Pendaftaran berhasil! Selamat datang di ContentHub, ${newUser.name}.`,
+      email_delivered: welcomeEmailSent,
       data: { user: newUser, token },
     });
   } catch (error) {
     console.error('Registration error:', error);
+    if (error && error.code === '23505') {
+      return res.status(409).json({ success: false, message: 'Alamat email ini sudah terdaftar. Silakan gunakan email lain atau login.' });
+    }
     res.status(500).json({ success: false, message: 'Gagal memproses pendaftaran pengguna.', error: error.message });
   }
 });
@@ -641,8 +679,12 @@ app.put('/api/auth/change-email', async (req, res) => {
     }
 
     // Send confirmation email
-    const emailBody = `Halo ${user.name},\n\nAlamat email akun ContentHub Anda berhasil diubah dari ${oldEmail} menjadi ${cleanNewEmail}.\nJika Anda tidak melakukan perubahan ini, segera hubungi customer support kami.\n\nSalam,\nTim Keamanan ContentHub`;
-    sendEmailNotification(cleanNewEmail, 'Konfirmasi Perubahan Email Akun ContentHub', emailBody, 'reset_password');
+    try {
+      const emailBody = `Halo ${user.name},\n\nAlamat email akun ContentHub Anda berhasil diubah dari ${oldEmail} menjadi ${cleanNewEmail}.\nJika Anda tidak melakukan perubahan ini, segera hubungi customer support kami.\n\nSalam,\nTim Keamanan ContentHub`;
+      await sendEmailNotification(cleanNewEmail, 'Konfirmasi Perubahan Email Akun ContentHub', emailBody, 'reset_password');
+    } catch (mailErr) {
+      console.warn('⚠️  Peringatan pengiriman email konfirmasi ganti email:', mailErr.message);
+    }
 
     res.json({
       success: true,
@@ -812,16 +854,30 @@ app.post('/api/auth/forgot-password', async (req, res) => {
       footerNote: 'Jika Anda tidak pernah meminta kode reset kata sandi ini, abaikan pesan ini. Akun Anda tetap terlindungi dan aman.',
     });
 
+    let mailRes = null;
     try {
-      await sendEmailNotification(cleanEmail, subject, plainText, 'forgot_password', htmlContent);
+      mailRes = await sendEmailNotification(cleanEmail, subject, plainText, 'forgot_password', htmlContent);
     } catch (mailErr) {
-      console.warn('⚠️  Pemberitahuan: Email tidak terkirim via SMTP (kemungkinan akun samaran/domain tidak aktif):', mailErr.message);
-      // Akun samaran tetap diizinkan terdaftar dan login, namun secara alami tidak akan menerima kode OTP di Gmail
+      console.warn('⚠️  Pemberitahuan: Email tidak terkirim via SMTP:', mailErr.message);
+      return res.status(502).json({
+        success: false,
+        message: `Gagal mengirim kode OTP ke ${cleanEmail}: ${mailErr.message}`,
+      });
+    }
+
+    if (mailRes?.simulated || !mailRes?.delivered) {
+      return res.status(503).json({
+        success: false,
+        simulated: true,
+        email_delivered: false,
+        message: 'Layanan pengiriman email (SMTP) server belum dikonfigurasi, sehingga kode OTP belum dapat dikirim ke Gmail. Hubungi admin untuk mengaktifkan SMTP di Pengaturan Email.',
+      });
     }
 
     res.json({
       success: true,
-      message: `Permintaan reset sandi diproses. Jika ${cleanEmail} adalah akun Gmail asli yang aktif di Google, kode verifikasi 6 digit telah dikirimkan ke kotak masuk Gmail Anda.`,
+      email_delivered: true,
+      message: `Kode verifikasi OTP 6 digit berhasil dikirim ke ${cleanEmail}. Silakan periksa kotak masuk atau folder spam Anda.`,
       email: cleanEmail,
     });
   } catch (error) {
@@ -963,32 +1019,54 @@ app.get('/api/auth/users', async (req, res) => {
 // POST /api/auth/users (Admin: Tambah Pengguna Baru)
 app.post('/api/auth/users', async (req, res) => {
   try {
-    const { name, email, password, role = 'customer', phone = '', business_name = 'UMKM Mitra ContentHub', industry = 'Kuliner & F&B', avatar_url = null } = req.body;
+    const {
+      name,
+      email,
+      password,
+      role = 'customer',
+      phone = '',
+      business_name = 'UMKM Mitra ContentHub',
+      industry = 'Kuliner & F&B',
+      avatar_url = null,
+      email_notifications_enabled = true,
+    } = req.body;
 
-    if (!name || !email || !password) {
+    const cleanName = String(name ?? '').trim();
+    const cleanEmail = String(email ?? '').trim().toLowerCase();
+    const rawPassword = String(password ?? '');
+
+    if (!cleanName || !cleanEmail || !rawPassword) {
       return res.status(400).json({ success: false, message: 'Nama, email, dan password wajib diisi.' });
     }
 
-    const hashedPassword = hashPassword(password);
+    const cleanRole = ['customer', 'admin', 'editor'].includes(role) ? role : 'customer';
+    const cleanPhone = String(phone ?? '').trim();
+    const cleanBusinessName = String(business_name ?? '').trim() || 'UMKM Mitra ContentHub';
+    const cleanIndustry = String(industry ?? '').trim() || 'Kuliner & F&B';
+    const defaultAvatar = avatar_url || 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=200&h=200&fit=crop';
+    const notificationsAllowed = email_notifications_enabled !== false;
+
+    const hashedPassword = hashPassword(rawPassword);
     const store = db.getStore ? db.getStore() : null;
 
     if (store) {
-      const existing = store.users.find((u) => u.email.toLowerCase() === email.trim().toLowerCase());
+      const existing = store.users.find((u) => u.email.toLowerCase() === cleanEmail);
       if (existing) {
-        return res.status(409).json({ success: false, message: 'Email sudah terdaftar.' });
+        return res.status(409).json({ success: false, message: 'Alamat email ini sudah terdaftar.' });
       }
       const newId = store.users.length ? Math.max(...store.users.map((u) => u.id)) + 1 : 1;
       const newUser = {
         id: newId,
-        name: name.trim(),
-        email: email.trim().toLowerCase(),
+        name: cleanName,
+        email: cleanEmail,
         password: hashedPassword,
-        role,
-        phone: phone.trim(),
-        business_name: business_name.trim(),
-        industry: industry.trim(),
-        avatar_url: avatar_url || 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=200&h=200&fit=crop',
+        role: cleanRole,
+        phone: cleanPhone,
+        business_name: cleanBusinessName,
+        industry: cleanIndustry,
+        avatar_url: defaultAvatar,
         email_verified: true,
+        email_notifications_enabled: notificationsAllowed,
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
       };
@@ -998,15 +1076,23 @@ app.post('/api/auth/users', async (req, res) => {
       return res.status(201).json({ success: true, message: 'Pengguna baru berhasil ditambahkan.', data: newUser });
     }
 
+    const existingPg = await db.query('SELECT id FROM users WHERE LOWER(email) = LOWER($1)', [cleanEmail]);
+    if (existingPg.rows.length > 0) {
+      return res.status(409).json({ success: false, message: 'Alamat email ini sudah terdaftar.' });
+    }
+
     const result = await db.query(
-      `INSERT INTO users (name, email, password, role, phone, business_name, industry, avatar_url, email_verified, created_at, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, TRUE, NOW(), NOW())
-       RETURNING id, name, email, role, phone, business_name, industry, avatar_url, created_at`,
-      [name.trim(), email.trim().toLowerCase(), hashedPassword, role, phone.trim(), business_name.trim(), industry.trim(), avatar_url]
+      `INSERT INTO users (name, email, password, role, phone, business_name, industry, avatar_url, email_verified, email_notifications_enabled, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, TRUE, $9, NOW(), NOW())
+       RETURNING id, name, email, role, phone, business_name, industry, avatar_url, email_notifications_enabled, created_at`,
+      [cleanName, cleanEmail, hashedPassword, cleanRole, cleanPhone, cleanBusinessName, cleanIndustry, defaultAvatar, notificationsAllowed]
     );
 
     res.status(201).json({ success: true, message: 'Pengguna baru berhasil ditambahkan.', data: result.rows[0] });
   } catch (error) {
+    if (error && error.code === '23505') {
+      return res.status(409).json({ success: false, message: 'Alamat email ini sudah terdaftar.' });
+    }
     res.status(500).json({ success: false, message: 'Gagal menambahkan pengguna.', error: error.message });
   }
 });
@@ -1402,9 +1488,13 @@ app.post('/api/orders', async (req, res) => {
       db.saveStore();
 
       // Send invoice email notification
-      const invoiceSubject = `Invoice Pemesanan #${orderNumber} - Paket ${plan.name}`;
-      const invoiceBody = `Halo ${finalCustomerName},\n\nPesanan langganan Anda telah berhasil dibuat!\n\nNo. Pesanan: #${orderNumber}\nPaket: ${plan.name} (${plan.billing_cycle})\nTotal Pembayaran: Rp ${totalAmount.toLocaleString('id-ID')}\nMetode: ${resolvedChannel}\nStatus Tracking: ${initialTrackingStatus}\n\nTerima kasih telah menggunakan ContentHub!\nTim Keuangan ContentHub`;
-      sendEmailNotification(finalCustomerEmail, invoiceSubject, invoiceBody, 'invoice');
+      try {
+        const invoiceSubject = `Invoice Pemesanan #${orderNumber} - Paket ${plan.name}`;
+        const invoiceBody = `Halo ${finalCustomerName},\n\nPesanan langganan Anda telah berhasil dibuat!\n\nNo. Pesanan: #${orderNumber}\nPaket: ${plan.name} (${plan.billing_cycle})\nTotal Pembayaran: Rp ${totalAmount.toLocaleString('id-ID')}\nMetode: ${resolvedChannel}\nStatus Tracking: ${initialTrackingStatus}\n\nTerima kasih telah menggunakan ContentHub!\nTim Keuangan ContentHub`;
+        await sendEmailNotification(finalCustomerEmail, invoiceSubject, invoiceBody, 'invoice');
+      } catch (mailErr) {
+        console.warn('Gagal kirim email invoice:', mailErr.message);
+      }
 
       return res.status(201).json({
         success: true,
@@ -1445,6 +1535,14 @@ app.post('/api/orders', async (req, res) => {
       RETURNING *;
     `;
     const itemRes = await db.query(insertItemQuery, [createdOrder.id, plan.id, `${plan.name} (${plan.billing_cycle})`, totalAmount, 1, totalAmount]);
+
+    try {
+      const invoiceSubject = `Invoice Pemesanan #${orderNumber} - Paket ${plan.name}`;
+      const invoiceBody = `Halo ${finalCustomerName},\n\nPesanan langganan Anda telah berhasil dibuat!\n\nNo. Pesanan: #${orderNumber}\nPaket: ${plan.name} (${plan.billing_cycle})\nTotal Pembayaran: Rp ${totalAmount.toLocaleString('id-ID')}\nMetode: ${resolvedChannel}\nStatus Tracking: ${initialTrackingStatus}\n\nTerima kasih telah menggunakan ContentHub!\nTim Keuangan ContentHub`;
+      await sendEmailNotification(finalCustomerEmail, invoiceSubject, invoiceBody, 'invoice');
+    } catch (mailErr) {
+      console.warn('Gagal kirim email invoice order:', mailErr.message);
+    }
 
     res.status(201).json({
       success: true,
@@ -1820,7 +1918,7 @@ app.patch('/api/orders/:id/verify', async (req, res) => {
       try {
         const invoiceSubject = `Pembayaran Dikonfirmasi #${updatedOrder.order_number} - Paket Anda Telah Aktif`;
         const invoiceBody = `Halo ${updatedOrder.customer_name},\n\nPembayaran Anda untuk pesanan #${updatedOrder.order_number} sebesar Rp ${parseFloat(updatedOrder.total_amount).toLocaleString('id-ID')} telah BERHASIL DIVERIFIKASI oleh Admin ContentHub!\n\nStatus: Lunas\nMetode: ${updatedOrder.payment_channel || updatedOrder.payment_method}\n\nSeluruh hak akses fitur paket langganan Anda telah aktif di workspace.\n\nTerima kasih,\nTim Keuangan ContentHub`;
-        sendEmailNotification(updatedOrder.customer_email, invoiceSubject, invoiceBody, 'invoice');
+        await sendEmailNotification(updatedOrder.customer_email, invoiceSubject, invoiceBody, 'invoice');
       } catch (e) {
         console.warn('Gagal kirim email verifikasi:', e);
       }
