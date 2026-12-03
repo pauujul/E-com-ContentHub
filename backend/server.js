@@ -71,8 +71,17 @@ function hashPassword(password) {
   return crypto.createHash('sha256').update(password).digest('hex');
 }
 
+// Helper: Resolusi URL Logo Resmi ContentHub (wajib HTTPS agar dapat dimuat oleh proxy gambar Gmail/Outlook)
+function getEmailLogoUrl() {
+  if (process.env.EMAIL_LOGO_URL) return process.env.EMAIL_LOGO_URL;
+  const { frontendUrl } = getNotificationUrls();
+  const baseUrl = frontendUrl.startsWith('https://') ? frontendUrl : 'https://e-com-content-hub.vercel.app';
+  return `${baseUrl}/contenthub-logo.png`;
+}
+
 // Helper: Template Desain Email HTML Profesional ContentHub
 function generateEmailHtml({ title, subtitle = '', name = '', bodyContent, otpCode = null, footerNote = '' }) {
+  const logoUrl = getEmailLogoUrl();
   return `<!DOCTYPE html>
 <html>
 <head>
@@ -85,18 +94,23 @@ function generateEmailHtml({ title, subtitle = '', name = '', bodyContent, otpCo
     <tr>
       <td align="center">
         <table width="100%" max-width="580" cellpadding="0" cellspacing="0" style="max-width: 580px; background-color: #ffffff; border-radius: 20px; overflow: hidden; box-shadow: 0 10px 25px -5px rgba(0,0,0,0.06), 0 8px 10px -6px rgba(0,0,0,0.04); border: 1px solid #e2e8f0;">
-          <!-- Header Branding -->
+          <!-- Header Branding dengan Logo Resmi ContentHub -->
           <tr>
-            <td style="background: linear-gradient(135deg, #0284c7 0%, #0369a1 100%); padding: 32px 36px;">
+            <td style="background: linear-gradient(135deg, #022467 0%, #005da7 60%, #0284c7 100%); padding: 28px 32px;">
               <table width="100%" cellpadding="0" cellspacing="0">
                 <tr>
-                  <td>
-                    <div style="font-size: 24px; font-weight: 800; color: #ffffff; letter-spacing: -0.5px;">ContentHub</div>
-                    <div style="color: rgba(255,255,255,0.85); font-size: 13px; margin-top: 4px;">Platform Manajemen Konten Terpadu</div>
+                  <td width="58" valign="middle">
+                    <div style="width: 46px; height: 46px; background-color: #ffffff; border-radius: 13px; padding: 4px; box-shadow: 0 4px 12px rgba(0,0,0,0.18);">
+                      <img src="${logoUrl}" alt="ContentHub Logo" width="38" height="38" style="display: block; border-radius: 9px;" />
+                    </div>
                   </td>
-                  <td align="right">
-                    <span style="background: rgba(255,255,255,0.22); color: #ffffff; padding: 6px 14px; border-radius: 999px; font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.5px;">
-                      Pusat Keamanan
+                  <td valign="middle">
+                    <div style="font-size: 22px; font-weight: 800; color: #ffffff; letter-spacing: -0.4px; line-height: 1.2;">ContentHub</div>
+                    <div style="color: rgba(255,255,255,0.88); font-size: 12px; margin-top: 3px;">Platform Manajemen Konten UMKM</div>
+                  </td>
+                  <td align="right" valign="middle">
+                    <span style="background: rgba(255,255,255,0.18); color: #ffffff; padding: 6px 12px; border-radius: 999px; font-size: 10px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.6px; border: 1px solid rgba(255,255,255,0.22);">
+                      Notifikasi Resmi
                     </span>
                   </td>
                 </tr>
@@ -277,7 +291,7 @@ async function sendEmailNotification(to, subject, bodyText, templateType = 'gene
       // Untuk Gmail SMTP, alamat From harus selaras dengan akun Gmail terautentikasi agar tidak diblokir/masuk spam
       const effectiveFrom =
         isGmail && (!smtpConfig.from || smtpConfig.from.includes('contenthub.id'))
-          ? `ContentHub Notification <${smtpConfig.user}>`
+          ? `ContentHub <${smtpConfig.user}>`
           : smtpConfig.from;
 
       const mailOptions = {
@@ -681,7 +695,16 @@ app.put('/api/auth/change-email', async (req, res) => {
     // Send confirmation email
     try {
       const emailBody = `Halo ${user.name},\n\nAlamat email akun ContentHub Anda berhasil diubah dari ${oldEmail} menjadi ${cleanNewEmail}.\nJika Anda tidak melakukan perubahan ini, segera hubungi customer support kami.\n\nSalam,\nTim Keamanan ContentHub`;
-      await sendEmailNotification(cleanNewEmail, 'Konfirmasi Perubahan Email Akun ContentHub', emailBody, 'reset_password');
+      const emailHtml = generateEmailHtml({
+        title: 'Konfirmasi Perubahan Email Akun',
+        subtitle: 'Pembaruan alamat email resmi ContentHub Anda',
+        name: user.name,
+        bodyContent: `
+          <p>Alamat email akun ContentHub Anda berhasil diperbarui dari <strong>${escapeHtml(oldEmail)}</strong> menjadi <strong>${escapeHtml(cleanNewEmail)}</strong>.</p>
+          <p style="color:#475569;font-size:13px;">Seluruh notifikasi jadwal, transaksi, dan keamanan akun selanjutnya akan dikirimkan ke alamat email baru tersebut.</p>
+        `,
+      });
+      await sendEmailNotification(cleanNewEmail, 'Konfirmasi Perubahan Email Akun ContentHub', emailBody, 'reset_password', emailHtml);
     } catch (mailErr) {
       console.warn('⚠️  Peringatan pengiriman email konfirmasi ganti email:', mailErr.message);
     }
@@ -1349,6 +1372,25 @@ app.delete('/api/products/:id', async (req, res) => {
 // 4. TRANSAKSI & PEMBUATAN ORDER (ORDERS)
 // ==========================================
 
+// Helper HTML email invoice & verifikasi pembayaran dengan logo ContentHub
+function buildOrderInvoiceHtml({ title, subtitle, customerName, intro, orderNumber, planLabel, amountNum, channelLabel, statusLabel }) {
+  return generateEmailHtml({
+    title,
+    subtitle,
+    name: customerName,
+    bodyContent: `
+      <p>${escapeHtml(intro)}</p>
+      <div style="background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:18px;margin:18px 0;font-size:13px;line-height:1.7;">
+        <div><strong>No. Pesanan:</strong> #${escapeHtml(orderNumber)}</div>
+        ${planLabel ? `<div><strong>Paket:</strong> ${escapeHtml(planLabel)}</div>` : ''}
+        <div><strong>Total Pembayaran:</strong> Rp ${Number(amountNum || 0).toLocaleString('id-ID')}</div>
+        <div><strong>Metode:</strong> ${escapeHtml(channelLabel || 'Virtual Account')}</div>
+        <div><strong>Status:</strong> ${escapeHtml(statusLabel)}</div>
+      </div>
+    `,
+  });
+}
+
 // POST /api/orders (Buat Pesanan Baru)
 app.post('/api/orders', async (req, res) => {
   try {
@@ -1491,7 +1533,18 @@ app.post('/api/orders', async (req, res) => {
       try {
         const invoiceSubject = `Invoice Pemesanan #${orderNumber} - Paket ${plan.name}`;
         const invoiceBody = `Halo ${finalCustomerName},\n\nPesanan langganan Anda telah berhasil dibuat!\n\nNo. Pesanan: #${orderNumber}\nPaket: ${plan.name} (${plan.billing_cycle})\nTotal Pembayaran: Rp ${totalAmount.toLocaleString('id-ID')}\nMetode: ${resolvedChannel}\nStatus Tracking: ${initialTrackingStatus}\n\nTerima kasih telah menggunakan ContentHub!\nTim Keuangan ContentHub`;
-        await sendEmailNotification(finalCustomerEmail, invoiceSubject, invoiceBody, 'invoice');
+        const invoiceHtml = buildOrderInvoiceHtml({
+          title: `Invoice Pemesanan #${orderNumber}`,
+          subtitle: `Paket ${plan.name} (${plan.billing_cycle})`,
+          customerName: finalCustomerName,
+          intro: 'Pesanan langganan Anda telah berhasil dibuat dengan rincian sebagai berikut:',
+          orderNumber,
+          planLabel: `${plan.name} (${plan.billing_cycle})`,
+          amountNum: totalAmount,
+          channelLabel: resolvedChannel,
+          statusLabel: initialTrackingStatus,
+        });
+        await sendEmailNotification(finalCustomerEmail, invoiceSubject, invoiceBody, 'invoice', invoiceHtml);
       } catch (mailErr) {
         console.warn('Gagal kirim email invoice:', mailErr.message);
       }
@@ -1539,7 +1592,18 @@ app.post('/api/orders', async (req, res) => {
     try {
       const invoiceSubject = `Invoice Pemesanan #${orderNumber} - Paket ${plan.name}`;
       const invoiceBody = `Halo ${finalCustomerName},\n\nPesanan langganan Anda telah berhasil dibuat!\n\nNo. Pesanan: #${orderNumber}\nPaket: ${plan.name} (${plan.billing_cycle})\nTotal Pembayaran: Rp ${totalAmount.toLocaleString('id-ID')}\nMetode: ${resolvedChannel}\nStatus Tracking: ${initialTrackingStatus}\n\nTerima kasih telah menggunakan ContentHub!\nTim Keuangan ContentHub`;
-      await sendEmailNotification(finalCustomerEmail, invoiceSubject, invoiceBody, 'invoice');
+      const invoiceHtml = buildOrderInvoiceHtml({
+        title: `Invoice Pemesanan #${orderNumber}`,
+        subtitle: `Paket ${plan.name} (${plan.billing_cycle})`,
+        customerName: finalCustomerName,
+        intro: 'Pesanan langganan Anda telah berhasil dibuat dengan rincian sebagai berikut:',
+        orderNumber,
+        planLabel: `${plan.name} (${plan.billing_cycle})`,
+        amountNum: totalAmount,
+        channelLabel: resolvedChannel,
+        statusLabel: initialTrackingStatus,
+      });
+      await sendEmailNotification(finalCustomerEmail, invoiceSubject, invoiceBody, 'invoice', invoiceHtml);
     } catch (mailErr) {
       console.warn('Gagal kirim email invoice order:', mailErr.message);
     }
@@ -1918,7 +1982,18 @@ app.patch('/api/orders/:id/verify', async (req, res) => {
       try {
         const invoiceSubject = `Pembayaran Dikonfirmasi #${updatedOrder.order_number} - Paket Anda Telah Aktif`;
         const invoiceBody = `Halo ${updatedOrder.customer_name},\n\nPembayaran Anda untuk pesanan #${updatedOrder.order_number} sebesar Rp ${parseFloat(updatedOrder.total_amount).toLocaleString('id-ID')} telah BERHASIL DIVERIFIKASI oleh Admin ContentHub!\n\nStatus: Lunas\nMetode: ${updatedOrder.payment_channel || updatedOrder.payment_method}\n\nSeluruh hak akses fitur paket langganan Anda telah aktif di workspace.\n\nTerima kasih,\nTim Keuangan ContentHub`;
-        await sendEmailNotification(updatedOrder.customer_email, invoiceSubject, invoiceBody, 'invoice');
+        const invoiceHtml = buildOrderInvoiceHtml({
+          title: `Pembayaran Dikonfirmasi #${updatedOrder.order_number}`,
+          subtitle: 'Paket langganan ContentHub Anda kini aktif',
+          customerName: updatedOrder.customer_name,
+          intro: 'Pembayaran Anda telah berhasil diverifikasi oleh Admin ContentHub. Seluruh hak akses fitur paket langganan Anda telah aktif di workspace:',
+          orderNumber: updatedOrder.order_number,
+          planLabel: updatedOrder.plan_name || '',
+          amountNum: updatedOrder.total_amount,
+          channelLabel: updatedOrder.payment_channel || updatedOrder.payment_method,
+          statusLabel: 'Lunas (Aktif)',
+        });
+        await sendEmailNotification(updatedOrder.customer_email, invoiceSubject, invoiceBody, 'invoice', invoiceHtml);
       } catch (e) {
         console.warn('Gagal kirim email verifikasi:', e);
       }
@@ -2171,6 +2246,7 @@ function buildScheduleEmailHtml({
   footerInfo,
   unsubscribeUrl,
 }) {
+  const logoUrl = getEmailLogoUrl();
   return `<!DOCTYPE html>
 <html lang="id">
 <head>
@@ -2179,7 +2255,7 @@ function buildScheduleEmailHtml({
   <style>
     body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background: #f1f5f9; margin: 0; padding: 24px; color: #1e293b; }
     .container { max-width: 600px; margin: 0 auto; background: #ffffff; border-radius: 20px; overflow: hidden; border: 1px solid #e2e8f0; box-shadow: 0 10px 25px -5px rgba(0,0,0,0.05); }
-    .header { background: ${headerBg}; padding: 34px 28px; text-align: center; color: #ffffff; }
+    .header { background: ${headerBg}; padding: 30px 28px; text-align: center; color: #ffffff; }
     .badge { display: inline-block; background: rgba(255,255,255,0.22); padding: 5px 14px; border-radius: 999px; font-size: 11px; font-weight: 800; letter-spacing: 0.8px; text-transform: uppercase; margin-bottom: 12px; }
     .content { padding: 30px 28px; }
     .card-agenda { background: #f8fafc; border: 1px solid #e2e8f0; border-left: 5px solid ${accentColor}; border-radius: 12px; padding: 20px; margin: 20px 0; }
@@ -2192,6 +2268,19 @@ function buildScheduleEmailHtml({
 <body>
   <div class="container">
     <div class="header">
+      <table align="center" cellpadding="0" cellspacing="0" style="margin: 0 auto 14px auto;">
+        <tr>
+          <td style="vertical-align: middle; padding-right: 10px;">
+            <div style="width: 38px; height: 38px; background-color: #ffffff; border-radius: 11px; padding: 3px; box-shadow: 0 4px 10px rgba(0,0,0,0.16);">
+              <img src="${logoUrl}" alt="ContentHub" width="32" height="32" style="display: block; border-radius: 8px;" />
+            </div>
+          </td>
+          <td style="vertical-align: middle; text-align: left;">
+            <div style="font-size: 16px; font-weight: 800; color: #ffffff; letter-spacing: -0.3px;">ContentHub</div>
+            <div style="font-size: 10px; color: rgba(255,255,255,0.85); font-weight: 600;">Content Planner &amp; Reminder</div>
+          </td>
+        </tr>
+      </table>
       <span class="badge">${escapeHtml(badgeText)}</span>
       <h1 style="margin: 0; font-size: 23px; font-weight: 900; letter-spacing: -0.4px;">${escapeHtml(headline)}</h1>
       <p style="margin: 8px 0 0; opacity: 0.92; font-size: 13px;">${escapeHtml(subheadline)}</p>
@@ -4300,8 +4389,17 @@ app.post('/api/settings/email/test', async (req, res) => {
     const { test_email = 'customer@example.com' } = req.body;
     const subject = 'Test Pengiriman Email Sistem ContentHub';
     const bodyText = `Halo!\n\nIni adalah email uji coba dari panel Admin Pengaturan Email ContentHub.\nKredensial SMTP dan sistem pengiriman notifikasi berfungsi secara normal.\n\nSalam,\nTim Pengembang Amigos`;
+    const htmlContent = generateEmailHtml({
+      title: 'Uji Coba Pengiriman Email Berhasil',
+      subtitle: 'Koneksi SMTP ContentHub aktif dan berjalan normal',
+      name: 'Administrator',
+      bodyContent: `
+        <p>Ini adalah email uji coba dari panel Admin <strong>Pengaturan Email ContentHub</strong>.</p>
+        <p style="color:#475569;font-size:13px;">Seluruh notifikasi akun, OTP lupa kata sandi, konfirmasi transaksi, dan pengingat jadwal kini tampil dengan branding resmi ContentHub.</p>
+      `,
+    });
 
-    const sendRes = await sendEmailNotification(test_email, subject, bodyText, 'general');
+    const sendRes = await sendEmailNotification(test_email, subject, bodyText, 'general', htmlContent);
     if (sendRes?.simulated) {
       return res.json({
         success: true,
