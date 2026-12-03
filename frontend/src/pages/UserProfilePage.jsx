@@ -490,10 +490,10 @@ export default function UserProfilePage() {
                       </div>
                       <div>
                         <h4 className="text-xs font-black uppercase tracking-wider text-slate-800">
-                          Notifikasi Pengingat Jadwal (Gmail & HP)
+                          Notifikasi Konfirmasi & Pengingat Jadwal (Email)
                         </h4>
                         <p className="text-[11px] text-slate-500">
-                          Presisi menit berbasis Google Gmail SMTP & push notification smartphone
+                          Konfirmasi jadwal tersimpan & pengingat otomatis menjelang dan saat waktu tayang
                         </p>
                       </div>
                     </div>
@@ -501,12 +501,12 @@ export default function UserProfilePage() {
                       {canAccessNotifications ? (
                         <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-black">
                           <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 animate-pulse"></span>
-                          Fitur Aktif ({isAdmin ? 'Admin' : 'Paket Plus'})
+                          Fitur Aktif ({isAdmin ? 'Admin' : userTier === 'plus' ? 'Paket Plus' : 'Paket Pro'})
                         </span>
                       ) : (
                         <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-purple-100 text-purple-800 text-[10px] font-black">
                           <span className="material-symbols-outlined text-xs">lock</span>
-                          Eksklusif Paket Plus
+                          Eksklusif Pro & Plus
                         </span>
                       )}
                     </div>
@@ -528,25 +528,25 @@ export default function UserProfilePage() {
                       />
                       <div className="text-xs text-slate-700 leading-relaxed">
                         <span className="font-bold text-slate-900">
-                          Saya bersedia menerima pengingat jadwal dan notifikasi otomatis melalui email saya.
+                          Saya bersedia menerima konfirmasi jadwal tersimpan dan pengingat jadwal otomatis melalui email saya.
                         </span>
                         <p className="text-[11px] text-slate-500 mt-0.5">
-                          Email pengingat berisi draf judul, waktu tayang, dan deskripsi agenda dikirim langsung ke{' '}
-                          <strong className="text-slate-700">{currentUser?.email}</strong> tepat pada jam agenda. Anda
+                          Email konfirmasi dikirim saat jadwal dibuat, dan email pengingat (berisi draf judul, waktu tayang, dan deskripsi agenda) dikirim ke{' '}
+                          <strong className="text-slate-700">{currentUser?.email}</strong> menjelang (H-30 menit) dan saat jam agenda tiba. Anda
                           dapat mencabut izin kapan saja melalui kotak centang ini atau tautan <em>Unsubscribe</em> di footer email.
                         </p>
                       </div>
                     </label>
                   </div>
 
-                  {/* Callout untuk Free / Pro Tier */}
+                  {/* Callout untuk Free Tier */}
                   {!canAccessNotifications && (
                     <div className="p-3 bg-gradient-to-r from-purple-50 to-indigo-50 rounded-xl border border-purple-200/80 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
                       <div className="flex items-center gap-2">
                         <span className="material-symbols-outlined text-purple-600 text-lg">bolt</span>
                         <p className="text-xs text-purple-900 font-semibold">
-                          Akun Anda saat ini berada di <strong>{userTier === 'pro' ? 'Paket Pro' : 'Paket Free'}</strong>.
-                          Upgrade ke Paket Plus untuk mengaktifkan pengiriman email otomatis.
+                          Akun Anda saat ini berada di <strong>Paket Free</strong>.
+                          Upgrade ke Paket Pro atau Plus untuk mengaktifkan pengingat jadwal otomatis via email.
                         </p>
                       </div>
                       <button
@@ -554,7 +554,7 @@ export default function UserProfilePage() {
                         onClick={() => openUpgradeModal({ step: 'pricing', reason: 'notification' })}
                         className="px-3.5 py-1.5 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-black transition-all shadow-xs shrink-0 cursor-pointer"
                       >
-                        Upgrade ke Paket Plus
+                        Upgrade ke Pro / Plus
                       </button>
                     </div>
                   )}

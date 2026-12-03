@@ -174,13 +174,13 @@ export default function UpgradeModal({ isOpen, onClose, config, setStep }) {
                   {reason === 'agenda_limit' && 'Batas Kuota Paket Free Tercapai'}
                   {reason === 'drag_drop' && 'Fitur Eksklusif Pro & Plus'}
                   {reason === 'premium_template' && 'Template Eksklusif Pro & Plus'}
-                  {reason === 'notification' && 'Fitur Eksklusif Paket Plus'}
+                  {reason === 'notification' && 'Fitur Eksklusif Pro & Plus'}
                 </span>
                 <h2 className="text-2xl font-black text-slate-900 tracking-tight">
                   {reason === 'agenda_limit' && 'Kuota Agenda Mingguan Habis (3/3)'}
                   {reason === 'drag_drop' && 'Drag & Drop Planner Terkunci'}
                   {reason === 'premium_template' && 'Akses Template Desain Premium'}
-                  {reason === 'notification' && 'Pengingat Otomatis via Gmail'}
+                  {reason === 'notification' && 'Pengingat Otomatis via Email'}
                 </h2>
               </div>
 
@@ -192,7 +192,7 @@ export default function UpgradeModal({ isOpen, onClose, config, setStep }) {
                 {reason === 'premium_template' &&
                   `Template visual "${templateTitle || 'Canva Premium'}" adalah aset kurasi profesional yang eksklusif untuk pelanggan Paket Pro & Plus.`}
                 {reason === 'notification' &&
-                  'Sistem notifikasi pengingat otomatis tepat waktu ke alamat Gmail Anda dan push notification smartphone eksklusif tersedia pada Paket Plus.'}
+                  'Sistem notifikasi pengingat jadwal otomatis menjelang (H-30 menit) dan tepat pada waktu tayang ke email Anda tersedia pada Paket Pro & Plus.'}
               </p>
             </div>
 
@@ -217,7 +217,7 @@ export default function UpgradeModal({ isOpen, onClose, config, setStep }) {
                 </div>
                 <div className="flex items-center gap-2">
                   <span className="material-symbols-outlined text-sm text-emerald-600">check_circle</span>
-                  <span>Notifikasi Jadwal via Gmail (Paket Plus)</span>
+                  <span>Pengingat Jadwal via Email (Pro & Plus)</span>
                 </div>
               </div>
             </div>

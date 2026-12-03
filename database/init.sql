@@ -5,7 +5,6 @@
 -- ============================================================
 
 -- 1. Bersihkan tabel lama jika ada (idempotent dengan cascading)
-DROP TABLE IF EXISTS hero_slides CASCADE;
 DROP TABLE IF EXISTS web_settings CASCADE;
 DROP TABLE IF EXISTS about_content CASCADE;
 DROP TABLE IF EXISTS articles CASCADE;
@@ -49,7 +48,7 @@ CREATE TABLE subscription_plans (
     name VARCHAR(150) NOT NULL,
     description TEXT NOT NULL,
     price NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
-    billing_cycle VARCHAR(50) NOT NULL CHECK (billing_cycle IN ('Free', 'Bulanan', 'Tahunan', '3 Bulan', '1 Tahun')),
+    billing_cycle VARCHAR(50) NOT NULL CHECK (billing_cycle IN ('Free', 'Bulanan', 'Tahunan')),
     features JSONB NOT NULL DEFAULT '[]',
     badge VARCHAR(50) DEFAULT NULL,
     is_hero BOOLEAN DEFAULT FALSE,
@@ -112,6 +111,7 @@ CREATE TABLE content_posts (
     thumbnail_url VARCHAR(500),
     reminder_sent BOOLEAN NOT NULL DEFAULT FALSE,
     notification_sent BOOLEAN NOT NULL DEFAULT FALSE,
+    pre_reminder_sent BOOLEAN NOT NULL DEFAULT FALSE,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
@@ -132,6 +132,7 @@ CREATE TABLE schedules (
     kanban_column VARCHAR(50) DEFAULT 'backlog',
     color_label VARCHAR(100) DEFAULT 'bg-blue-50 text-blue-700 border-blue-200',
     notification_sent BOOLEAN DEFAULT FALSE,
+    pre_reminder_sent BOOLEAN DEFAULT FALSE,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
@@ -238,23 +239,6 @@ CREATE TABLE web_settings (
 -- ============================================================
 -- 10. TABEL SUPPORT TICKETS
 -- ============================================================
-
--- ============================================================
--- 11. TABEL HERO SLIDES (SLIDER / CAROUSEL DINAMIS LANDING PAGE)
--- ============================================================
-CREATE TABLE hero_slides (
-    id SERIAL PRIMARY KEY,
-    title VARCHAR(255) NOT NULL,
-    subtitle TEXT,
-    image_url TEXT NOT NULL,
-    cta_text VARCHAR(100),
-    cta_link VARCHAR(255),
-    order_index INT DEFAULT 0,
-    is_active BOOLEAN DEFAULT TRUE,
-    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
-);
-
 CREATE TABLE support_tickets (
     id SERIAL PRIMARY KEY,
     user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -278,36 +262,36 @@ INSERT INTO users (name, email, password, role, phone, business_name, industry, 
 ('Fauzul Rozaq', 'fauzul@amigos.id', 'a665a45920422f9d417e4867efdc4fb8a04a1f3fff1fa07e998e86f7f7a27ae3', 'admin', '081298765432', 'ContentHub Studio', 'Digital Marketing', 'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?w=200&h=200&fit=crop'),
 ('Zico Aryton', 'zicoaryton@gmail.com', 'a665a45920422f9d417e4867efdc4fb8a04a1f3fff1fa07e998e86f7f7a27ae3', 'customer', '081299001122', 'Aryton Creative Studio', 'Desain Kreatif & Multimedia', 'https://images.unsplash.com/photo-1570295999919-56ceb5ecca61?w=200&h=200&fit=crop');
 
--- 2. Katalog Paket Subscription (Free, Pro Rp199rb / 3 Bulan, Plus Rp699rb / 1 Tahun, Enterprise Rp2.499rb)
+-- 2. Katalog Paket Subscription (Free, Starter Hero Rp98rb, Pro Rp898rb, Enterprise Rp2.499rb)
 INSERT INTO subscription_plans (sku, name, description, price, billing_cycle, features, badge, is_hero, is_active) VALUES
 (
     'CH-FREE',
-    'ContentHub Free',
+    'Starter Trial (Free)',
     'Paket awal tanpa biaya untuk UMKM yang baru mulai merencanakan dan menjadwalkan konten media sosial.',
     0.00,
     'Free',
-    '["Maksimal 3 Agenda Konten / Minggu", "Template Library Basic (Free)", "1 Akun Media Sosial", "Export Kalender ke Gambar", "Komunitas UMKM"]'::jsonb,
+    '["1 Kalender Konten Interaktif", "3 Template Konten Siap Pakai", "1 Akun Media Sosial", "Export Jadwal ke Format Gambar", "Akses Komunitas Komersial UMKM"]'::jsonb,
     'Akses Gratis',
     FALSE,
     TRUE
 ),
 (
-    'CH-PRO-3M',
-    'ContentHub Pro',
+    'CH-START-M',
+    'ContentHub Starter',
     'Solusi paling praktis dan terlaris bagi pelaku UMKM yang membutuhkan kalender interaktif drag-and-drop dan puluhan template Canva siap pakai.',
-    199000.00,
-    '3 Bulan',
+    98000.00,
+    'Bulanan',
     '["Semua Fitur Paket Trial Free", "Kalender Drag & Drop Interaktif Penuh", "50+ Library Template Konten Siap Pakai", "Direct Integration & Editor Canva Pro", "Pengingat Jadwal Posting (Email Alert)", "Hingga 5 Akun Media Sosial Terhubung", "Customer Support Prioritas via WhatsApp"]'::jsonb,
     'Paling Sesuai untuk UMKM',
     TRUE,
     TRUE
 ),
 (
-    'CH-PLUS-1Y',
-    'ContentHub Plus',
+    'CH-PRO-Y',
+    'ContentHub Pro',
     'Paket komprehensif tahunan untuk UMKM berkembang dengan frekuensi konten tinggi, multi-admin, dan analitik jadwal posting.',
-    699000.00,
-    '1 Tahun',
+    898000.00,
+    'Tahunan',
     '["Semua Fitur Starter Bulanan", "Akses 200+ Template Premium Canva", "Akun Media Sosial Tanpa Batas", "Analytics & Estimasi Performa Jadwal", "Persiapan Integrasi AI Copywriting Assistant", "Dukungan Multi-User Team (Hingga 3 Orang)", "Hemat 24% Dibandingkan Bayar Bulanan"]'::jsonb,
     'Paling Hemat',
     FALSE,
@@ -567,35 +551,4 @@ INSERT INTO web_settings (key, value) VALUES
         "merchant_id": "M10928374",
         "supported_channels": ["BCA Virtual Account", "Mandiri Virtual Account", "BRI Virtual Account", "GoPay QRIS", "OVO", "DANA"]
     }'::jsonb
-);
-
-
--- 12. Seed Data Hero Slides
-INSERT INTO hero_slides (title, subtitle, image_url, cta_text, cta_link, order_index, is_active) VALUES
-(
-    'Buat Konten Konsisten Tanpa Stres',
-    'Ubah cara Anda mengelola media sosial. Dari ide, perancangan kalender interaktif, hingga template siap pakai Canva untuk mengelola semuanya dalam satu platform terpadu.',
-    'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=1200&auto=format&fit=crop&q=80',
-    'Pilih Paket Langganan',
-    '#pricing',
-    1,
-    TRUE
-),
-(
-    'Rancang Strategi Visual Bersama Canva',
-    'Integrasi langsung ke ekosistem Canva Pro dengan 200+ template terkurasi khusus persona UMKM Indonesia. Desain cepat, rapi, dan langsung tersinkron ke kalender.',
-    'https://images.unsplash.com/photo-1557804506-669a67965ba0?w=1200&auto=format&fit=crop&q=80',
-    'Jelajahi Template',
-    '/templates',
-    2,
-    TRUE
-),
-(
-    'Otomasi Jadwal & Notifikasi Jam Emas',
-    'Maksimalkan jangkauan audiens dengan penjadwalan tepat waktu. Notifikasi email otomatis mengingatkan jadwal posting Instagram & TikTok Anda.',
-    'https://images.unsplash.com/photo-1460925895917-afdab827c52f?w=1200&auto=format&fit=crop&q=80',
-    'Coba Kalender Demo',
-    '/calendar',
-    3,
-    TRUE
 );

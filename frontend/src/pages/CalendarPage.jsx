@@ -20,6 +20,8 @@ export default function CalendarPage() {
   const [posts, setPosts] = useState([]);
   const [loading, setLoading] = useState(true);
   const [selectedEvent, setSelectedEvent] = useState(null);
+  const [scheduleBanner, setScheduleBanner] = useState(() => searchParams.get('scheduled') === '1');
+  const emailNotifStatus = searchParams.get('emailStatus');
 
   const loadPosts = async () => {
     setLoading(true);
@@ -260,6 +262,32 @@ export default function CalendarPage() {
               </div>
             </div>
           </div>
+
+          {scheduleBanner && (
+            <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-2xl flex items-center justify-between gap-3 text-emerald-900 shadow-xs">
+              <div className="flex items-center gap-3">
+                <span className="material-symbols-outlined text-emerald-600 text-2xl">mark_email_read</span>
+                <div className="text-xs">
+                  <p className="font-extrabold">Jadwal Konten Berhasil Disimpan!</p>
+                  <p className="text-emerald-700 mt-0.5">
+                    {emailNotifStatus === 'sent'
+                      ? `Email konfirmasi telah dikirim ke ${currentUser?.email || 'email Anda'}, dan pengingat otomatis akan dikirim menjelang serta saat waktu tayang.`
+                      : emailNotifStatus === 'user_unsubscribed'
+                      ? 'Jadwal tersimpan di kalender (notifikasi email sedang dinonaktifkan di Profil Anda).'
+                      : `Jadwal tersimpan di kalender dan dijadwalkan untuk pengingat otomatis ke ${currentUser?.email || 'email Anda'}.`}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setScheduleBanner(false)}
+                className="p-1 text-emerald-600 hover:bg-emerald-100 rounded-lg transition-colors"
+                aria-label="Tutup pemberitahuan"
+              >
+                <span className="material-symbols-outlined text-base">close</span>
+              </button>
+            </div>
+          )}
 
           {/* Calendar Grid Container */}
           <div className="bg-white rounded-3xl border border-slate-200 shadow-xs overflow-hidden p-4 sm:p-6 space-y-4">

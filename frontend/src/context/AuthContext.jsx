@@ -240,7 +240,7 @@ export function AuthProvider({ children }) {
   const isPlusTier = userTier === 'plus' || isAdmin;
   const canAccessDragDrop = isAdmin || isProTier || isPlusTier;
   const canAccessPremiumTemplates = isAdmin || isProTier || isPlusTier;
-  const canAccessNotifications = isAdmin || isPlusTier;
+  const canAccessNotifications = isAdmin || isProTier || isPlusTier;
 
   return (
     <AuthContext.Provider

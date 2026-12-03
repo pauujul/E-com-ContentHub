@@ -1,0 +1,29 @@
+name: ContentHub Schedule Reminder Cron
+
+on:
+  schedule:
+    # Jalankan setiap 5 menit (gratis di repositori publik GitHub)
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+jobs:
+  trigger-reminders:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger ContentHub Reminder Cron Endpoint
+        env:
+          CRON_URL: ${{ vars.CONTENTHUB_CRON_URL || 'https://contenthub-api.vercel.app/api/cron/reminders' }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          echo "Memanggil endpoint pengingat: $CRON_URL"
+          if [ -n "$CRON_SECRET" ]; then
+            RESPONSE=$(curl -sS -w "\nHTTP_STATUS:%{http_code}" -H "Authorization: Bearer $CRON_SECRET" "$CRON_URL")
+          else
+            RESPONSE=$(curl -sS -w "\nHTTP_STATUS:%{http_code}" "$CRON_URL")
+          fi
+          echo "$RESPONSE"
+          HTTP_CODE=$(echo "$RESPONSE" | tail -n1 | cut -d: -f2)
+          if [ "$HTTP_CODE" -ge 400 ]; then
+            echo "Cron request gagal dengan HTTP status $HTTP_CODE"
+            exit 1
+          fi

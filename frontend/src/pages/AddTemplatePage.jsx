@@ -40,7 +40,7 @@ export default function AddTemplatePage() {
     try {
       const scheduledIsoString = validTargetDate.toISOString();
 
-      await api.createPost({
+      const res = await api.createPost({
         user_id: currentUser?.id || 1,
         judul: postTitle,
         caption: caption,
@@ -51,10 +51,17 @@ export default function AddTemplatePage() {
         stage: 'scheduled',
       });
 
+      const emailNotif = res?.email_notification;
+      const emailStatus = emailNotif?.delivered
+        ? 'sent'
+        : emailNotif?.simulated
+        ? 'simulated'
+        : emailNotif?.skippedReason || 'none';
+
       // Arahkan ke kalender pada bulan target yang baru saja dijadwalkan
       const targetMonth = validTargetDate.getMonth();
       const targetYear = validTargetDate.getFullYear();
-      navigate(`/calendar?month=${targetMonth}&year=${targetYear}`);
+      navigate(`/calendar?month=${targetMonth}&year=${targetYear}&scheduled=1&emailStatus=${encodeURIComponent(emailStatus)}`);
     } catch (err) {
       console.error('Error creating post draft:', err);
       if (err.response?.data?.code === 'FREE_WEEKLY_LIMIT_REACHED' || err.message?.includes('kuota')) {
@@ -166,6 +173,16 @@ export default function AddTemplatePage() {
                   placeholder="Naskah promosi atau deskripsi konten..."
                 ></textarea>
               </div>
+
+              {currentUser?.email && (
+                <div className="p-3 rounded-xl bg-blue-50/70 border border-blue-200/80 flex items-start gap-2.5 text-[11px] text-blue-900">
+                  <span className="material-symbols-outlined text-base text-primary mt-0.5 flex-shrink-0">mark_email_read</span>
+                  <span>
+                    Notifikasi <strong>Jadwal Konten Berhasil Disimpan</strong> &amp; <strong>Pengingat Otomatis</strong> disiapkan untuk dikirim ke{' '}
+                    <strong className="underline">{currentUser.email}</strong>.
+                  </span>
+                </div>
+              )}
             </div>
 
             {/* Action Buttons */}

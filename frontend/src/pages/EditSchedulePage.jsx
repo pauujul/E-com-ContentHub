@@ -2,10 +2,12 @@ import React, { useState, useEffect } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import Sidebar from '../components/Sidebar';
 import api from '../services/api';
+import { useAuth } from '../context/AuthContext';
 
 export default function EditSchedulePage() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
+  const { currentUser } = useAuth();
   const postId = searchParams.get('id');
   const dateFromQuery = searchParams.get('date');
   const todayStr = new Date().toISOString().split('T')[0];
@@ -73,6 +75,7 @@ export default function EditSchedulePage() {
     try {
       const scheduledDateTime = new Date(`${formData.scheduled_date}T${formData.scheduled_time}:00`).toISOString();
       const payload = {
+        user_id: currentUser?.id || 1,
         judul: formData.judul,
         caption: formData.caption,
         platform: formData.platform,
@@ -82,17 +85,19 @@ export default function EditSchedulePage() {
         stage: formData.stage,
       };
 
-      if (postId) {
-        await api.updatePost(postId, payload);
-      } else {
-        await api.createPost(payload);
-      }
+      const res = postId
+        ? await api.updatePost(postId, payload)
+        : await api.createPost(payload);
 
-      setSavedAlert(true);
+      setSavedAlert(
+        res?.email_notification?.delivered
+          ? `Jadwal berhasil disimpan & email konfirmasi telah dikirim ke ${res.email_notification.to}!`
+          : 'Perubahan jadwal berhasil disimpan!'
+      );
       setTimeout(() => {
         setSavedAlert(false);
         navigate('/calendar/agenda');
-      }, 1000);
+      }, 1500);
     } catch (err) {
       console.error('Error updating post:', err);
       setErrorMsg('Gagal menyimpan perubahan jadwal.');
@@ -126,7 +131,7 @@ export default function EditSchedulePage() {
           {savedAlert && (
             <div className="p-4 bg-emerald-50 text-emerald-700 rounded-xl text-xs font-bold flex items-center gap-2 border border-emerald-200">
               <span className="material-symbols-outlined text-base">check_circle</span>
-              Perubahan jadwal berhasil disimpan!
+              <span>{typeof savedAlert === 'string' ? savedAlert : 'Perubahan jadwal berhasil disimpan!'}</span>
             </div>
           )}
 

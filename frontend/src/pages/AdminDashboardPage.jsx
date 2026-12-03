@@ -775,9 +775,13 @@ export default function AdminDashboardPage() {
     }
     try {
       const res = await api.testEmail(testEmailAddress);
-      if (res.success) showToast(res.message);
+      if (res.simulated) {
+        alert(res.message);
+      } else if (res.success) {
+        showToast(res.message);
+      }
     } catch (err) {
-      alert(err.message);
+      alert(err.response?.data?.message || err.message);
     }
   };
 

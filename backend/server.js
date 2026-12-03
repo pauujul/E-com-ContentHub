@@ -143,6 +143,106 @@ function generateEmailHtml({ title, subtitle = '', name = '', bodyContent, otpCo
 </html>`;
 }
 
+// Helper: Escape karakter HTML agar teks judul/caption aman dirender di template email
+function escapeHtml(text) {
+  if (text === null || text === undefined) return '';
+  return String(text)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+// Helper: Format tanggal/waktu jadwal konsisten ke zona waktu Indonesia (WIB & WITA)
+function formatScheduleDateTime(dateInput) {
+  const dateObj = new Date(dateInput);
+  if (isNaN(dateObj.getTime())) return 'Waktu belum ditentukan';
+
+  const datePartWib = dateObj.toLocaleDateString('id-ID', {
+    weekday: 'long',
+    year: 'numeric',
+    month: 'long',
+    day: 'numeric',
+    timeZone: 'Asia/Jakarta',
+  });
+  const timeWib = dateObj.toLocaleTimeString('id-ID', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+    timeZone: 'Asia/Jakarta',
+  });
+  const timeWita = dateObj.toLocaleTimeString('id-ID', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+    timeZone: 'Asia/Makassar',
+  });
+  return `${datePartWib} • ${timeWib} WIB (${timeWita} WITA)`;
+}
+
+// Helper: Resolusi URL Frontend & Backend Production vs Lokal
+function getNotificationUrls() {
+  const frontendUrl = (
+    process.env.FRONTEND_URL ||
+    (process.env.VERCEL ? 'https://e-com-content-hub.vercel.app' : 'http://localhost:5173')
+  ).replace(/\/+$/, '');
+  const backendUrl = (
+    process.env.BASE_URL ||
+    (process.env.VERCEL ? 'https://contenthub-api.vercel.app' : `http://localhost:${PORT}`)
+  ).replace(/\/+$/, '');
+  return { frontendUrl, backendUrl };
+}
+
+// Helper: Cek & Resolusi Konfigurasi SMTP (.env / Vercel Env -> Database web_settings)
+async function resolveSmtpConfig() {
+  const isMaskedOrEmpty = (val) => !val || !String(val).trim() || /^•+$/.test(String(val).trim());
+
+  const envUser = process.env.SMTP_USER;
+  const envPass = process.env.SMTP_PASS;
+  const envHost = process.env.SMTP_HOST || 'smtp.gmail.com';
+  const envPort = parseInt(process.env.SMTP_PORT, 10) || 465;
+  const envSecure = process.env.SMTP_SECURE === 'true' || envPort === 465;
+  const envFrom = process.env.SMTP_FROM || (envUser ? `ContentHub <${envUser}>` : null);
+
+  if (envUser && !isMaskedOrEmpty(envPass)) {
+    return {
+      source: 'env',
+      host: envHost,
+      port: envPort,
+      secure: envSecure,
+      user: envUser,
+      pass: envPass,
+      from: envFrom || `ContentHub <${envUser}>`,
+    };
+  }
+
+  let emailConfig = null;
+  if (db.isPostgres && db.isPostgres()) {
+    const emailRes = await db.query("SELECT value FROM web_settings WHERE key = 'email'");
+    if (emailRes.rows.length > 0) emailConfig = emailRes.rows[0].value;
+  } else {
+    const store = db.getStore ? db.getStore() : null;
+    emailConfig = store?.web_settings?.email;
+  }
+
+  if (emailConfig && emailConfig.smtp_user && !isMaskedOrEmpty(emailConfig.smtp_pass)) {
+    const dbHost = emailConfig.smtp_host || 'smtp.gmail.com';
+    const dbPort = parseInt(emailConfig.smtp_port, 10) || 465;
+    return {
+      source: 'database',
+      host: dbHost,
+      port: dbPort,
+      secure: emailConfig.smtp_secure !== undefined ? emailConfig.smtp_secure : dbPort === 465,
+      user: emailConfig.smtp_user,
+      pass: emailConfig.smtp_pass,
+      from: emailConfig.smtp_from || `ContentHub <${emailConfig.smtp_user}>`,
+    };
+  }
+
+  return null;
+}
+
 // Helper: Email Notification Service (using SMTP settings or console logger simulation)
 async function sendEmailNotification(to, subject, bodyText, templateType = 'general', htmlContent = null) {
   console.log(`\n📧 [EMAIL DISPATCH - ${templateType.toUpperCase()}]`);
@@ -150,49 +250,7 @@ async function sendEmailNotification(to, subject, bodyText, templateType = 'gene
   console.log(`   Subject: ${subject}`);
 
   try {
-    // 1. Cek konfigurasi SMTP dari .env terlebih dahulu (Prioritas Utama untuk Gmail SMTP)
-    const envUser = process.env.SMTP_USER;
-    const envPass = process.env.SMTP_PASS;
-    const envHost = process.env.SMTP_HOST || 'smtp.gmail.com';
-    const envPort = parseInt(process.env.SMTP_PORT, 10) || 465;
-    const envSecure = process.env.SMTP_SECURE === 'true' || envPort === 465;
-    const envFrom = process.env.SMTP_FROM || (envUser ? `ContentHub Security <${envUser}>` : null);
-
-    let smtpConfig = null;
-
-    if (envUser && envPass && envPass !== '••••••••••••••••') {
-      smtpConfig = {
-        host: envHost,
-        port: envPort,
-        secure: envSecure,
-        user: envUser,
-        pass: envPass,
-        from: envFrom || `ContentHub Security <${envUser}>`,
-      };
-    } else {
-      // 2. Fallback cek konfigurasi di database web_settings
-      let emailConfig = null;
-      if (db.isPostgres && db.isPostgres()) {
-        const emailRes = await db.query("SELECT value FROM web_settings WHERE key = 'email'");
-        if (emailRes.rows.length > 0) emailConfig = emailRes.rows[0].value;
-      } else {
-        const store = db.getStore ? db.getStore() : null;
-        emailConfig = store?.web_settings?.email;
-      }
-
-      if (emailConfig && emailConfig.smtp_user && emailConfig.smtp_pass && emailConfig.smtp_pass !== '••••••••••••••••') {
-        const dbHost = emailConfig.smtp_host || 'smtp.gmail.com';
-        const dbPort = parseInt(emailConfig.smtp_port, 10) || 465;
-        smtpConfig = {
-          host: dbHost,
-          port: dbPort,
-          secure: emailConfig.smtp_secure !== undefined ? emailConfig.smtp_secure : dbPort === 465,
-          user: emailConfig.smtp_user,
-          pass: emailConfig.smtp_pass,
-          from: emailConfig.smtp_from || `ContentHub Security <${emailConfig.smtp_user}>`,
-        };
-      }
-    }
+    const smtpConfig = await resolveSmtpConfig();
 
     if (smtpConfig) {
       const isGmail = smtpConfig.host.includes('gmail.com');
@@ -216,8 +274,14 @@ async function sendEmailNotification(to, subject, bodyText, templateType = 'gene
             }
       );
 
+      // Untuk Gmail SMTP, alamat From harus selaras dengan akun Gmail terautentikasi agar tidak diblokir/masuk spam
+      const effectiveFrom =
+        isGmail && (!smtpConfig.from || smtpConfig.from.includes('contenthub.id'))
+          ? `ContentHub Notification <${smtpConfig.user}>`
+          : smtpConfig.from;
+
       const mailOptions = {
-        from: smtpConfig.from,
+        from: effectiveFrom,
         to,
         subject,
         text: bodyText,
@@ -228,12 +292,12 @@ async function sendEmailNotification(to, subject, bodyText, templateType = 'gene
       }
 
       const info = await transporter.sendMail(mailOptions);
-      console.log('   ✅ Email BERHASIL TERKIRIM via Gmail SMTP ke:', to, '| Message ID:', info.messageId);
-      return { success: true, messageId: info.messageId, delivered: true };
+      console.log('   ✅ Email BERHASIL TERKIRIM via SMTP ke:', to, '| Message ID:', info.messageId);
+      return { success: true, messageId: info.messageId, delivered: true, source: smtpConfig.source };
     } else {
-      console.log('   ℹ️  [SMTP SIMULATED] Kredensial Gmail SMTP belum diisi di backend/.env (SMTP_USER & SMTP_PASS).');
+      console.log('   ℹ️  [SMTP SIMULATED] Kredensial SMTP belum dikonfigurasi pada Environment Variables Vercel / Pengaturan Email Admin.');
       console.log(`   Simulasi Body:\n${bodyText}\n`);
-      return { success: true, simulated: true };
+      return { success: true, simulated: true, delivered: false };
     }
   } catch (err) {
     console.error('   ❌ GAGAL Mengirim Email via SMTP:', err.message);
@@ -271,6 +335,7 @@ app.get('/', (req, res) => {
       '/api/hero-slides',
       '/api/admin/hero-slides',
       '/api/settings',
+      '/api/cron/reminders',
       '/api/admin/stats',
       '/api/upload',
     ],
@@ -280,9 +345,12 @@ app.get('/', (req, res) => {
 app.get('/api/health', async (req, res) => {
   try {
     const dbTest = await db.query('SELECT NOW() AS current_time');
+    const smtpConfig = await resolveSmtpConfig().catch(() => null);
     res.json({
       status: 'healthy',
       database: db.isPostgres ? (db.isPostgres() ? 'Neon PostgreSQL Connected' : 'Local Fallback Storage') : 'connected',
+      smtp_configured: Boolean(smtpConfig),
+      smtp_source: smtpConfig ? smtpConfig.source : 'none',
       db_time: dbTest.rows[0]?.current_time || new Date().toISOString(),
     });
   } catch (error) {
@@ -1915,7 +1983,7 @@ app.get('/api/auth/user-tier', async (req, res) => {
           calendar_unlimited: !isFree,
           drag_drop_planner: isPro || isPlus || isAdmin,
           all_templates: isPro || isPlus || isAdmin,
-          automatic_notifications: isPlus || isAdmin,
+          automatic_notifications: isPro || isPlus || isAdmin,
         },
       },
     });
@@ -1983,242 +2051,513 @@ app.get('/api/notifications/unsubscribe', async (req, res) => {
 });
 
 // ==========================================
-// BACKGROUND NOTIFICATION SCHEDULER (GMAIL)
-// Presisi Menit: * * * * *
+// BACKGROUND & SERVERLESS NOTIFICATION ENGINE (GMAIL / SMTP)
+// Mendukung konfirmasi penjadwalan + pengingat H-30 menit & saat jam tayang
 // ==========================================
 
+function buildScheduleEmailHtml({
+  badgeText,
+  headerBg = 'linear-gradient(135deg, #005da7 0%, #0284c7 100%)',
+  accentColor = '#005da7',
+  headline,
+  subheadline,
+  introText,
+  userName,
+  title,
+  formattedDate,
+  platform,
+  category = '',
+  statusLabel = '',
+  description,
+  calendarUrl,
+  footerInfo,
+  unsubscribeUrl,
+}) {
+  return `<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background: #f1f5f9; margin: 0; padding: 24px; color: #1e293b; }
+    .container { max-width: 600px; margin: 0 auto; background: #ffffff; border-radius: 20px; overflow: hidden; border: 1px solid #e2e8f0; box-shadow: 0 10px 25px -5px rgba(0,0,0,0.05); }
+    .header { background: ${headerBg}; padding: 34px 28px; text-align: center; color: #ffffff; }
+    .badge { display: inline-block; background: rgba(255,255,255,0.22); padding: 5px 14px; border-radius: 999px; font-size: 11px; font-weight: 800; letter-spacing: 0.8px; text-transform: uppercase; margin-bottom: 12px; }
+    .content { padding: 30px 28px; }
+    .card-agenda { background: #f8fafc; border: 1px solid #e2e8f0; border-left: 5px solid ${accentColor}; border-radius: 12px; padding: 20px; margin: 20px 0; }
+    .title { font-size: 18px; font-weight: 800; color: #0f172a; margin: 0 0 12px; }
+    .btn { display: inline-block; background: ${accentColor}; color: #ffffff !important; padding: 14px 30px; border-radius: 12px; font-weight: 800; font-size: 14px; text-decoration: none; margin: 16px 0 8px; }
+    .footer { padding: 22px 28px; background: #f8fafc; border-top: 1px solid #e2e8f0; text-align: center; font-size: 12px; color: #64748b; line-height: 1.6; }
+    .unsub-link { color: #ef4444; text-decoration: underline; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <span class="badge">${escapeHtml(badgeText)}</span>
+      <h1 style="margin: 0; font-size: 23px; font-weight: 900; letter-spacing: -0.4px;">${escapeHtml(headline)}</h1>
+      <p style="margin: 8px 0 0; opacity: 0.92; font-size: 13px;">${escapeHtml(subheadline)}</p>
+    </div>
+    <div class="content">
+      <p style="margin-top: 0; font-size: 15px;">Halo <strong>${escapeHtml(userName)}</strong>,</p>
+      <p style="font-size: 14px; color: #475569; line-height: 1.6;">${escapeHtml(introText)}</p>
+      <div class="card-agenda">
+        <div class="title">${escapeHtml(title)}</div>
+        <div style="font-size: 13px; color: #334155; margin-bottom: 6px;"><strong>Waktu Tayang:</strong> ${escapeHtml(formattedDate)}</div>
+        <div style="font-size: 13px; color: #334155; margin-bottom: ${category || statusLabel ? '6px' : '12px'};"><strong>Platform:</strong> ${escapeHtml(platform)}</div>
+        ${category ? `<div style="font-size: 13px; color: #334155; margin-bottom: ${statusLabel ? '6px' : '12px'};"><strong>Kategori:</strong> ${escapeHtml(category)}</div>` : ''}
+        ${statusLabel ? `<div style="font-size: 13px; color: #334155; margin-bottom: 12px;"><strong>Status:</strong> ${escapeHtml(statusLabel)}</div>` : ''}
+        <div style="font-size: 11px; font-weight: 700; color: #64748b; text-transform: uppercase; margin-bottom: 4px;">Naskah / Catatan:</div>
+        <div style="font-size: 13px; color: #1e293b; background: #ffffff; padding: 12px; border-radius: 8px; border: 1px solid #e2e8f0; white-space: pre-wrap;">${escapeHtml(description)}</div>
+      </div>
+      <div style="text-align: center;">
+        <a href="${calendarUrl}" class="btn">Buka Kalender ContentHub</a>
+      </div>
+    </div>
+    <div class="footer">
+      <p style="margin: 0 0 8px;">${footerInfo}</p>
+      <p style="margin: 0;">
+        Ingin berhenti menerima notifikasi jadwal via email? <a href="${unsubscribeUrl}" class="unsub-link">Klik di sini untuk Unsubscribe</a>.
+      </p>
+    </div>
+  </div>
+</body>
+</html>`;
+}
+
+// Helper: Ambil data profil user minimal untuk pengiriman email jadwal
+async function getUserNotificationProfile(userId) {
+  const resolvedId = parseInt(userId, 10);
+  if (!resolvedId) return null;
+
+  if (db.isPostgres && db.isPostgres()) {
+    const resUser = await db.query(
+      'SELECT id, name, email, role, COALESCE(email_notifications_enabled, TRUE) AS email_notifications_enabled FROM users WHERE id = $1',
+      [resolvedId]
+    );
+    return resUser.rows[0] || null;
+  }
+
+  const store = db.getStore ? db.getStore() : null;
+  const u = store?.users?.find((usr) => usr.id === resolvedId);
+  if (!u) return null;
+  return {
+    id: u.id,
+    name: u.name,
+    email: u.email,
+    role: u.role,
+    email_notifications_enabled: u.email_notifications_enabled !== false,
+  };
+}
+
+// Helper: Kirim Email Konfirmasi "Jadwal Konten Berhasil Disimpan"
+async function sendScheduleConfirmationEmail({
+  userId,
+  title,
+  description = '',
+  platform = 'Instagram',
+  category = 'Promosi UMKM',
+  scheduledAt,
+  status = 'Scheduled',
+  isUpdate = false,
+}) {
+  try {
+    const user = await getUserNotificationProfile(userId);
+    if (!user || !user.email) {
+      return { attempted: false, skippedReason: 'user_not_found' };
+    }
+    if (user.email_notifications_enabled === false) {
+      return { attempted: false, skippedReason: 'user_unsubscribed' };
+    }
+
+    const tier = await getUserSubscriptionTier(user.id);
+    const hasAutoReminder = tier === 'pro' || tier === 'plus' || tier === 'admin';
+    const { frontendUrl, backendUrl } = getNotificationUrls();
+    const formattedDate = formatScheduleDateTime(scheduledAt);
+    const cleanTitle = title || 'Agenda Konten';
+    const cleanDesc = description && description.trim() ? description.trim() : 'Tidak ada catatan tambahan.';
+    const unsubscribeUrl = `${backendUrl}/api/notifications/unsubscribe?email=${encodeURIComponent(user.email)}&userId=${user.id}`;
+
+    const subject = isUpdate
+      ? `🔄 [Jadwal Diperbarui] ${cleanTitle} (${platform})`
+      : `✅ [Jadwal Konten Disimpan] ${cleanTitle} (${platform})`;
+
+    const reminderNoteText = hasAutoReminder
+      ? 'Sistem ContentHub juga akan mengirimkan email pengingat 30 menit sebelum dan tepat saat waktu tayang tiba.'
+      : 'Jadwal Anda telah tersimpan di kalender. Upgrade ke Paket Pro atau Plus untuk mengaktifkan pengingat email otomatis menjelang waktu tayang.';
+
+    const textBody = `Halo ${user.name},\n\n${
+      isUpdate ? 'Jadwal konten Anda telah diperbarui dan tersimpan.' : 'Jadwal konten Anda berhasil disimpan ke kalender ContentHub.'
+    }\n\nJudul: ${cleanTitle}\nWaktu Tayang: ${formattedDate}\nPlatform: ${platform}\nKategori: ${category}\nStatus: ${status}\n\nCatatan:\n${cleanDesc}\n\n${reminderNoteText}\n\nLihat Kalender: ${frontendUrl}/calendar\nBerhenti Berlangganan: ${unsubscribeUrl}\n\nSalam,\nContentHub Automated Notifier`;
+
+    const footerInfo = hasAutoReminder
+      ? '<strong>Pengingat Otomatis Aktif:</strong> Anda juga akan menerima email pengingat <strong>30 menit sebelum</strong> dan <strong>tepat pada waktu tayang</strong>.'
+      : 'Jadwal Anda telah tersimpan di kalender. Tingkatkan ke <strong>Paket Pro / Plus</strong> untuk mendapatkan pengingat otomatis sebelum dan saat waktu tayang.';
+
+    const htmlBody = buildScheduleEmailHtml({
+      badgeText: isUpdate ? 'Jadwal Diperbarui' : 'Jadwal Tersimpan',
+      headerBg: 'linear-gradient(135deg, #059669 0%, #0284c7 100%)',
+      accentColor: '#059669',
+      headline: isUpdate ? 'Perubahan Jadwal Konten Disimpan!' : 'Jadwal Konten Berhasil Disimpan!',
+      subheadline: 'Konfirmasi penjadwalan kalender editorial ContentHub',
+      introText: isUpdate
+        ? 'Agenda konten Anda telah berhasil diperbarui pada kalender ContentHub dengan rincian terbaru di bawah ini:'
+        : 'Agenda konten Anda telah berhasil dijadwalkan pada kalender ContentHub. Berikut ringkasan jadwal Anda:',
+      userName: user.name,
+      title: cleanTitle,
+      formattedDate,
+      platform,
+      category,
+      statusLabel: status,
+      description: cleanDesc,
+      calendarUrl: `${frontendUrl}/calendar`,
+      footerInfo,
+      unsubscribeUrl,
+    });
+
+    const sendRes = await sendEmailNotification(user.email, subject, textBody, 'schedule_confirmation', htmlBody);
+    return {
+      attempted: true,
+      delivered: Boolean(sendRes?.delivered),
+      simulated: Boolean(sendRes?.simulated),
+      to: user.email,
+    };
+  } catch (err) {
+    console.warn('   ⚠️ Gagal mengirim email konfirmasi penjadwalan:', err.message);
+    return { attempted: true, delivered: false, error: err.message };
+  }
+}
+
+let isReminderSweepRunning = false;
+
+async function claimReminderTargets(targets, flagColumn) {
+  const claimed = [];
+  if (db.isPostgres && db.isPostgres()) {
+    for (const t of targets) {
+      const table = t.source_table === 'schedules' ? 'schedules' : 'content_posts';
+      const col = flagColumn === 'pre_reminder_sent' ? 'pre_reminder_sent' : 'notification_sent';
+      const resClaim = await db.query(
+        `UPDATE ${table}
+         SET ${col} = TRUE, updated_at = NOW()
+         WHERE id = $1 AND (${col} IS FALSE OR ${col} IS NULL)
+         RETURNING id`,
+        [t.id]
+      );
+      if (resClaim.rows.length > 0) {
+        claimed.push(t);
+      }
+    }
+    return claimed;
+  }
+
+  const store = db.getStore ? db.getStore() : null;
+  if (!store) return claimed;
+  for (const t of targets) {
+    const list = t.source_table === 'schedules' ? (store.schedules || []) : (store.content_posts || []);
+    const row = list.find((r) => r.id === t.id);
+    if (row && !row[flagColumn]) {
+      row[flagColumn] = true;
+      claimed.push(t);
+    }
+  }
+  if (claimed.length > 0) db.saveStore();
+  return claimed;
+}
+
+async function releaseReminderTargets(targets, flagColumn) {
+  if (!targets || targets.length === 0) return;
+  if (db.isPostgres && db.isPostgres()) {
+    for (const t of targets) {
+      const table = t.source_table === 'schedules' ? 'schedules' : 'content_posts';
+      const col = flagColumn === 'pre_reminder_sent' ? 'pre_reminder_sent' : 'notification_sent';
+      await db.query(`UPDATE ${table} SET ${col} = FALSE, updated_at = NOW() WHERE id = $1`, [t.id]).catch(() => {});
+    }
+    return;
+  }
+
+  const store = db.getStore ? db.getStore() : null;
+  if (!store) return;
+  for (const t of targets) {
+    const list = t.source_table === 'schedules' ? (store.schedules || []) : (store.content_posts || []);
+    const row = list.find((r) => r.id === t.id);
+    if (row) row[flagColumn] = false;
+  }
+  db.saveStore();
+}
+
 async function sendScheduledReminders() {
+  if (isReminderSweepRunning) {
+    return { busy: true, scanned: 0, sent_pre_reminders: 0, sent_due_reminders: 0 };
+  }
+  isReminderSweepRunning = true;
+
+  const stats = {
+    scanned: 0,
+    sent_pre_reminders: 0,
+    sent_due_reminders: 0,
+    skipped_consent: 0,
+    skipped_tier: 0,
+    simulated_or_failed: 0,
+  };
+
   try {
     const now = new Date();
-    let dueSchedules = [];
+    const rawItems = [];
 
     if (db.isPostgres && db.isPostgres()) {
-      // 1. Scan tabel schedules
-      const querySched = `
-        SELECT 
-          s.id,
-          s.user_id,
-          s.title,
-          s.description,
-          s.platform,
-          s.start_time,
-          'schedules' AS source_table,
-          u.name AS user_name,
-          u.email AS user_email,
-          u.role AS user_role,
-          COALESCE(u.email_notifications_enabled, TRUE) AS email_notifications_enabled
+      // 1A. Scan schedules untuk Pre-Reminder (H-30 menit: >5m sampai <=35m sebelum jadwal)
+      const qSchedPre = `
+        SELECT s.id, s.user_id, s.title, s.description, s.platform, s.category, s.start_time,
+               'schedules' AS source_table, 'pre_reminder' AS reminder_type,
+               u.name AS user_name, u.email AS user_email, u.role AS user_role,
+               COALESCE(u.email_notifications_enabled, TRUE) AS email_notifications_enabled
+        FROM schedules s
+        JOIN users u ON s.user_id = u.id
+        WHERE (s.pre_reminder_sent IS FALSE OR s.pre_reminder_sent IS NULL)
+          AND (s.notification_sent IS FALSE OR s.notification_sent IS NULL)
+          AND s.start_time > NOW() + INTERVAL '5 minutes'
+          AND s.start_time <= NOW() + INTERVAL '35 minutes'
+        ORDER BY s.start_time ASC;
+      `;
+      const resSchedPre = await db.query(qSchedPre).catch(() => ({ rows: [] }));
+      rawItems.push(...(resSchedPre.rows || []));
+
+      // 1B. Scan schedules untuk Due Reminder (saat waktu tayang tiba, toleransi keterlambatan cron hingga 2 jam)
+      const qSchedDue = `
+        SELECT s.id, s.user_id, s.title, s.description, s.platform, s.category, s.start_time,
+               'schedules' AS source_table, 'due_reminder' AS reminder_type,
+               u.name AS user_name, u.email AS user_email, u.role AS user_role,
+               COALESCE(u.email_notifications_enabled, TRUE) AS email_notifications_enabled
         FROM schedules s
         JOIN users u ON s.user_id = u.id
         WHERE (s.notification_sent IS FALSE OR s.notification_sent IS NULL)
           AND s.start_time <= NOW()
-          AND s.start_time >= NOW() - INTERVAL '5 minutes'
+          AND s.start_time >= NOW() - INTERVAL '2 hours'
         ORDER BY s.start_time ASC;
       `;
-      const resSched = await db.query(querySched);
-      if (resSched.rows && resSched.rows.length > 0) {
-        dueSchedules = [...dueSchedules, ...resSched.rows];
-      }
+      const resSchedDue = await db.query(qSchedDue).catch(() => ({ rows: [] }));
+      rawItems.push(...(resSchedDue.rows || []));
 
-      // 2. Scan tabel content_posts
-      const queryPosts = `
-        SELECT 
-          cp.id,
-          cp.user_id,
-          cp.judul AS title,
-          cp.caption AS description,
-          cp.platform,
-          cp.scheduled_at AS start_time,
-          'content_posts' AS source_table,
-          u.name AS user_name,
-          u.email AS user_email,
-          u.role AS user_role,
-          COALESCE(u.email_notifications_enabled, TRUE) AS email_notifications_enabled
+      // 2A. Scan content_posts untuk Pre-Reminder (H-30 menit)
+      const qPostsPre = `
+        SELECT cp.id, cp.user_id, cp.judul AS title, cp.caption AS description, cp.platform, cp.category, cp.scheduled_at AS start_time,
+               'content_posts' AS source_table, 'pre_reminder' AS reminder_type,
+               u.name AS user_name, u.email AS user_email, u.role AS user_role,
+               COALESCE(u.email_notifications_enabled, TRUE) AS email_notifications_enabled
+        FROM content_posts cp
+        JOIN users u ON cp.user_id = u.id
+        WHERE (cp.pre_reminder_sent IS FALSE OR cp.pre_reminder_sent IS NULL)
+          AND (cp.notification_sent IS FALSE OR cp.notification_sent IS NULL)
+          AND LOWER(COALESCE(cp.status, '')) <> 'cancelled'
+          AND cp.scheduled_at > NOW() + INTERVAL '5 minutes'
+          AND cp.scheduled_at <= NOW() + INTERVAL '35 minutes'
+        ORDER BY cp.scheduled_at ASC;
+      `;
+      const resPostsPre = await db.query(qPostsPre).catch(() => ({ rows: [] }));
+      rawItems.push(...(resPostsPre.rows || []));
+
+      // 2B. Scan content_posts untuk Due Reminder (toleransi 2 jam)
+      const qPostsDue = `
+        SELECT cp.id, cp.user_id, cp.judul AS title, cp.caption AS description, cp.platform, cp.category, cp.scheduled_at AS start_time,
+               'content_posts' AS source_table, 'due_reminder' AS reminder_type,
+               u.name AS user_name, u.email AS user_email, u.role AS user_role,
+               COALESCE(u.email_notifications_enabled, TRUE) AS email_notifications_enabled
         FROM content_posts cp
         JOIN users u ON cp.user_id = u.id
         WHERE (cp.notification_sent IS FALSE OR cp.notification_sent IS NULL)
+          AND LOWER(COALESCE(cp.status, '')) <> 'cancelled'
           AND cp.scheduled_at <= NOW()
-          AND cp.scheduled_at >= NOW() - INTERVAL '5 minutes'
+          AND cp.scheduled_at >= NOW() - INTERVAL '2 hours'
         ORDER BY cp.scheduled_at ASC;
       `;
-      const resPosts = await db.query(queryPosts);
-      if (resPosts.rows && resPosts.rows.length > 0) {
-        dueSchedules = [...dueSchedules, ...resPosts.rows];
-      }
+      const resPostsDue = await db.query(qPostsDue).catch(() => ({ rows: [] }));
+      rawItems.push(...(resPostsDue.rows || []));
     } else {
       const store = db.getStore ? db.getStore() : null;
       if (store) {
-        const fiveMinAgo = new Date(now.getTime() - 5 * 60 * 1000).toISOString();
+        const twoHoursAgoIso = new Date(now.getTime() - 2 * 60 * 60 * 1000).toISOString();
+        const fiveMinLaterIso = new Date(now.getTime() + 5 * 60 * 1000).toISOString();
+        const thirtyFiveMinLaterIso = new Date(now.getTime() + 35 * 60 * 1000).toISOString();
         const nowIso = now.toISOString();
 
-        (store.schedules || []).forEach((s) => {
-          if (!s.notification_sent && s.start_time <= nowIso && s.start_time >= fiveMinAgo) {
-            const u = store.users.find((usr) => usr.id === s.user_id);
-            if (u) {
-              dueSchedules.push({
-                ...s,
-                source_table: 'schedules',
-                user_name: u.name,
-                user_email: u.email,
-                user_role: u.role,
-                email_notifications_enabled: u.email_notifications_enabled !== false,
-              });
-            }
-          }
-        });
+        const collectLocal = (rows, sourceTable) => {
+          (rows || []).forEach((r) => {
+            const startTime = sourceTable === 'schedules' ? r.start_time : r.scheduled_at;
+            if (!startTime) return;
+            const u = store.users.find((usr) => usr.id === r.user_id);
+            if (!u) return;
 
-        (store.content_posts || []).forEach((p) => {
-          if (!p.notification_sent && p.scheduled_at <= nowIso && p.scheduled_at >= fiveMinAgo) {
-            const u = store.users.find((usr) => usr.id === p.user_id);
-            if (u) {
-              dueSchedules.push({
-                id: p.id,
-                user_id: p.user_id,
-                title: p.judul,
-                description: p.caption,
-                platform: p.platform,
-                start_time: p.scheduled_at,
-                source_table: 'content_posts',
-                user_name: u.name,
-                user_email: u.email,
-                user_role: u.role,
-                email_notifications_enabled: u.email_notifications_enabled !== false,
-              });
+            const baseItem = {
+              id: r.id,
+              user_id: r.user_id,
+              title: sourceTable === 'schedules' ? r.title : r.judul,
+              description: sourceTable === 'schedules' ? r.description : r.caption,
+              platform: r.platform,
+              category: r.category,
+              start_time: startTime,
+              source_table: sourceTable,
+              user_name: u.name,
+              user_email: u.email,
+              user_role: u.role,
+              email_notifications_enabled: u.email_notifications_enabled !== false,
+            };
+
+            if (!r.pre_reminder_sent && !r.notification_sent && startTime > fiveMinLaterIso && startTime <= thirtyFiveMinLaterIso) {
+              rawItems.push({ ...baseItem, reminder_type: 'pre_reminder' });
             }
-          }
-        });
+            if (!r.notification_sent && startTime <= nowIso && startTime >= twoHoursAgoIso) {
+              rawItems.push({ ...baseItem, reminder_type: 'due_reminder' });
+            }
+          });
+        };
+
+        collectLocal(store.schedules, 'schedules');
+        collectLocal(store.content_posts, 'content_posts');
       }
     }
 
-    if (dueSchedules.length === 0) return;
+    if (rawItems.length === 0) return stats;
 
-    console.log(`\n🔔 [SCHEDULER] Terdeteksi ${dueSchedules.length} agenda jatuh tempo untuk diproses...`);
+    // Deduplikasi agenda yang sama antara tabel schedules dan content_posts agar tidak terkirim 2x
+    const groupedMap = new Map();
+    for (const item of rawItems) {
+      const minuteKey = new Date(item.start_time).toISOString().slice(0, 16);
+      const dedupKey = `${item.reminder_type}::${item.user_id}::${(item.title || '').trim().toLowerCase()}::${minuteKey}`;
+      if (!groupedMap.has(dedupKey)) {
+        groupedMap.set(dedupKey, { ...item, targets: [{ source_table: item.source_table, id: item.id }] });
+      } else {
+        groupedMap.get(dedupKey).targets.push({ source_table: item.source_table, id: item.id });
+      }
+    }
 
-    for (const item of dueSchedules) {
+    const uniqueItems = Array.from(groupedMap.values());
+    stats.scanned = uniqueItems.length;
+    console.log(`\n🔔 [SCHEDULER] Terdeteksi ${uniqueItems.length} pengingat agenda unik untuk diproses...`);
+
+    const { frontendUrl, backendUrl } = getNotificationUrls();
+
+    for (const item of uniqueItems) {
       // Validasi 1: Izin User Consent
       if (item.email_notifications_enabled === false) {
+        stats.skipped_consent += 1;
         console.log(`   ⏭️  Lewati agenda '${item.title}': User (${item.user_email}) menonaktifkan notifikasi email.`);
         continue;
       }
 
-      // Validasi 2: Paket Plus atau Admin
+      // Validasi 2: Paket Pro, Paket Plus, atau Admin (Free tier tidak termasuk pengingat otomatis)
       const tier = await getUserSubscriptionTier(item.user_id);
-      if (tier !== 'plus' && tier !== 'admin') {
-        console.log(`   ⏭️  Lewati agenda '${item.title}': User (${item.user_email}) berada pada paket '${tier}'. Fitur notifikasi eksklusif Paket Plus.`);
+      if (tier !== 'pro' && tier !== 'plus' && tier !== 'admin') {
+        stats.skipped_tier += 1;
+        console.log(`   ⏭️  Lewati agenda '${item.title}': User (${item.user_email}) berada pada paket '${tier}'. Pengingat otomatis aktif untuk Paket Pro, Plus, & Admin.`);
+        continue;
+      }
+
+      const isPreReminder = item.reminder_type === 'pre_reminder';
+      const flagCol = isPreReminder ? 'pre_reminder_sent' : 'notification_sent';
+      const claimedTargets = await claimReminderTargets(item.targets, flagCol);
+      if (claimedTargets.length === 0) {
         continue;
       }
 
       const scheduleTitle = item.title || 'Agenda Konten';
-      const scheduleDesc = item.description || 'Tidak ada catatan tambahan.';
+      const scheduleDesc = item.description && item.description.trim() ? item.description.trim() : 'Tidak ada catatan tambahan.';
       const schedulePlatform = item.platform || 'Instagram';
-      const formattedDate = new Date(item.start_time).toLocaleString('id-ID', {
-        weekday: 'long',
-        year: 'numeric',
-        month: 'long',
-        day: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-        timeZoneName: 'short',
+      const formattedDate = formatScheduleDateTime(item.start_time);
+      const unsubscribeUrl = `${backendUrl}/api/notifications/unsubscribe?email=${encodeURIComponent(item.user_email)}&userId=${item.user_id}`;
+
+      const minsRemaining = Math.max(1, Math.round((new Date(item.start_time).getTime() - Date.now()) / 60000));
+      const subject = isPreReminder
+        ? `⏳ [Pengingat ${minsRemaining} Menit Lagi] ${scheduleTitle} (${schedulePlatform})`
+        : `🔔 [Waktunya Posting] ${scheduleTitle} (${schedulePlatform})`;
+
+      const textBody = isPreReminder
+        ? `Halo ${item.user_name},\n\nPersiapkan konten Anda! Agenda "${scheduleTitle}" akan tayang dalam sekitar ${minsRemaining} menit (${formattedDate}) untuk platform ${schedulePlatform}.\n\nCatatan:\n${scheduleDesc}\n\nBuka Kalender: ${frontendUrl}/calendar\nBerhenti Berlangganan: ${unsubscribeUrl}\n\nSalam,\nContentHub Automated Notifier`
+        : `Halo ${item.user_name},\n\nWaktunya posting! Agenda konten Anda "${scheduleTitle}" telah memasuki waktu tayang (${formattedDate}) untuk platform ${schedulePlatform}.\n\nCatatan:\n${scheduleDesc}\n\nBuka Kalender: ${frontendUrl}/calendar\nBerhenti Berlangganan: ${unsubscribeUrl}\n\nSalam,\nContentHub Automated Notifier`;
+
+      const htmlBody = buildScheduleEmailHtml({
+        badgeText: isPreReminder ? `Persiapan H-${minsRemaining} Menit` : 'Waktunya Posting',
+        headerBg: isPreReminder
+          ? 'linear-gradient(135deg, #d97706 0%, #f59e0b 100%)'
+          : 'linear-gradient(135deg, #005da7 0%, #0284c7 100%)',
+        accentColor: isPreReminder ? '#d97706' : '#005da7',
+        headline: isPreReminder ? `Agenda Tayang ${minsRemaining} Menit Lagi!` : 'Waktunya Posting Konten!',
+        subheadline: isPreReminder
+          ? 'Pengingat persiapan otomatis sebelum jadwal tayang'
+          : 'Pengingat jadwal otomatis real-time ContentHub',
+        introText: isPreReminder
+          ? `Agenda konten Anda dijadwalkan tayang sekitar ${minsRemaining} menit lagi. Pastikan aset desain Canva dan caption sudah siap dipublikasikan.`
+          : 'Agenda konten Anda telah mencapai waktu tayang yang ditentukan. Segera publikasikan konten Anda untuk menjaga konsistensi audiens!',
+        userName: item.user_name,
+        title: scheduleTitle,
+        formattedDate,
+        platform: schedulePlatform,
+        category: item.category || '',
+        description: scheduleDesc,
+        calendarUrl: `${frontendUrl}/calendar`,
+        footerInfo: `Anda menerima email pengingat otomatis ini karena akun Anda aktif dan menyetujui notifikasi jadwal ContentHub.`,
+        unsubscribeUrl,
       });
 
-      const serverBase = process.env.BASE_URL || `http://localhost:${PORT}`;
-      const unsubscribeUrl = `${serverBase}/api/notifications/unsubscribe?email=${encodeURIComponent(item.user_email)}&userId=${item.user_id}`;
-
-      const subject = `🔔 [Pengingat Posting] ${scheduleTitle} (${schedulePlatform})`;
-      const textBody = `Halo ${item.user_name},\n\nWaktunya posting! Agenda konten Anda "${scheduleTitle}" dijadwalkan sekarang (${formattedDate}) untuk platform ${schedulePlatform}.\n\nCatatan:\n${scheduleDesc}\n\nBerhenti Berlangganan (Unsubscribe): ${unsubscribeUrl}\n\nSalam,\nContentHub Automated Notifier`;
-
-      const htmlBody = `
-        <!DOCTYPE html>
-        <html lang="id">
-        <head>
-          <meta charset="UTF-8">
-          <style>
-            body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background: #f1f5f9; margin: 0; padding: 24px; color: #1e293b; }
-            .container { max-width: 600px; margin: 0 auto; background: #ffffff; border-radius: 20px; overflow: hidden; border: 1px solid #e2e8f0; box-shadow: 0 10px 25px -5px rgba(0,0,0,0.05); }
-            .header { background: linear-gradient(135deg, #005da7 0%, #0284c7 100%); padding: 36px 28px; text-align: center; color: #ffffff; }
-            .badge-plus { display: inline-block; background: rgba(255,255,255,0.2); padding: 4px 14px; border-radius: 999px; font-size: 11px; font-weight: 800; letter-spacing: 1px; text-transform: uppercase; margin-bottom: 12px; }
-            .content { padding: 32px 28px; }
-            .card-agenda { background: #f8fafc; border: 1px solid #e2e8f0; border-left: 5px solid #005da7; border-radius: 12px; padding: 20px; margin: 20px 0; }
-            .title { font-size: 18px; font-weight: 800; color: #0f172a; margin: 0 0 12px; }
-            .btn { display: inline-block; background: #005da7; color: #ffffff !important; padding: 14px 32px; border-radius: 12px; font-weight: 800; font-size: 14px; text-decoration: none; margin: 20px 0; box-shadow: 0 4px 12px rgba(0,93,167,0.25); }
-            .footer { padding: 24px 28px; background: #f8fafc; border-top: 1px solid #e2e8f0; text-align: center; font-size: 12px; color: #64748b; line-height: 1.6; }
-            .unsub-link { color: #ef4444; text-decoration: underline; font-weight: 600; }
-          </style>
-        </head>
-        <body>
-          <div class="container">
-            <div class="header">
-              <span class="badge-plus">⭐ Eksklusif Paket Plus</span>
-              <h1 style="margin: 0; font-size: 24px; font-weight: 900; letter-spacing: -0.5px;">Waktunya Posting Konten!</h1>
-              <p style="margin: 8px 0 0; opacity: 0.9; font-size: 14px;">Pengingat jadwal otomatis real-time ContentHub</p>
-            </div>
-            <div class="content">
-              <p style="margin-top: 0; font-size: 15px;">Halo <strong>${item.user_name}</strong>,</p>
-              <p style="font-size: 14px; color: #475569; line-height: 1.6;">
-                Agenda konten Anda telah mencapai waktu tayang yang ditentukan. Segera buka aplikasi dan publikasikan konten Anda untuk menjangkau audiens secara konsisten!
-              </p>
-              <div class="card-agenda">
-                <div class="title">${scheduleTitle}</div>
-                <div style="font-size: 13px; color: #334155; margin-bottom: 6px;"><strong>⏰ Waktu Tayang:</strong> ${formattedDate}</div>
-                <div style="font-size: 13px; color: #334155; margin-bottom: 12px;"><strong>📱 Platform:</strong> ${schedulePlatform}</div>
-                <div style="font-size: 12px; font-weight: 700; color: #64748b; text-transform: uppercase; margin-bottom: 4px;">Naskah / Catatan:</div>
-                <div style="font-size: 13px; color: #1e293b; background: #ffffff; padding: 12px; border-radius: 8px; border: 1px solid #e2e8f0; white-space: pre-wrap;">${scheduleDesc}</div>
-              </div>
-              <div style="text-align: center;">
-                <a href="http://localhost:5173/calendar" class="btn">Buka Kalender ContentHub</a>
-              </div>
-            </div>
-            <div class="footer">
-              <p style="margin: 0 0 8px;">
-                Anda menerima email ini karena akun Anda terdaftar pada <strong>Paket Plus</strong> dan memberikan persetujuan (consent) untuk pengingat jadwal otomatis.
-              </p>
-              <p style="margin: 0;">
-                Ingin berhenti menerima pengingat jadwal via email? <a href="${unsubscribeUrl}" class="unsub-link">Klik di sini untuk Unsubscribe</a>.
-              </p>
-            </div>
-          </div>
-        </body>
-        </html>
-      `;
-
       try {
-        await sendEmailNotification(item.user_email, subject, textBody, 'reminder', htmlBody);
-
-        // Update notification_sent = TRUE
-        if (db.isPostgres && db.isPostgres()) {
-          if (item.source_table === 'schedules') {
-            await db.query('UPDATE schedules SET notification_sent = TRUE, updated_at = NOW() WHERE id = $1', [item.id]);
-          } else {
-            await db.query('UPDATE content_posts SET notification_sent = TRUE, updated_at = NOW() WHERE id = $1', [item.id]);
-          }
-        } else {
-          const store = db.getStore ? db.getStore() : null;
-          if (store) {
-            if (item.source_table === 'schedules') {
-              const sc = (store.schedules || []).find((s) => s.id === item.id);
-              if (sc) sc.notification_sent = true;
-            } else {
-              const cp = (store.content_posts || []).find((p) => p.id === item.id);
-              if (cp) cp.notification_sent = true;
-            }
-            db.saveStore();
-          }
+        const sendRes = await sendEmailNotification(item.user_email, subject, textBody, isPreReminder ? 'pre_reminder' : 'reminder', htmlBody);
+        if (!sendRes?.delivered) {
+          // Jangan kunci status terkirim jika SMTP belum aktif / mode simulasi
+          await releaseReminderTargets(claimedTargets, flagCol);
+          stats.simulated_or_failed += 1;
+          continue;
         }
-        console.log(`   ✅ Notifikasi pengingat agenda '${scheduleTitle}' berhasil dikirim ke ${item.user_email}`);
+        if (isPreReminder) stats.sent_pre_reminders += 1;
+        else stats.sent_due_reminders += 1;
+        console.log(`   ✅ ${isPreReminder ? 'Pre-reminder' : 'Pengingat'} agenda '${scheduleTitle}' terkirim ke ${item.user_email}`);
       } catch (errSend) {
+        await releaseReminderTargets(claimedTargets, flagCol);
+        stats.simulated_or_failed += 1;
         console.error(`   ❌ Gagal mengirim email notifikasi ke ${item.user_email}:`, errSend.message);
       }
     }
+    return stats;
   } catch (err) {
     console.error('Error in sendScheduledReminders:', err.message);
+    return { ...stats, error: err.message };
+  } finally {
+    isReminderSweepRunning = false;
   }
 }
+
+// Endpoint HTTP Cron untuk Vercel / GitHub Actions / Cron Eksternal (/api/cron/reminders)
+app.all('/api/cron/reminders', async (req, res) => {
+  try {
+    const cronSecret = process.env.CRON_SECRET;
+    if (cronSecret) {
+      const authHeader = req.headers.authorization || '';
+      const providedSecret =
+        (authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '') ||
+        req.headers['x-cron-secret'] ||
+        req.query.secret ||
+        '';
+      if (providedSecret !== cronSecret) {
+        return res.status(401).json({ success: false, message: 'Unauthorized cron trigger.' });
+      }
+    }
+
+    const result = await sendScheduledReminders();
+    res.json({
+      success: true,
+      message: 'Pemeriksaan pengingat jadwal selesai dijalankan.',
+      timestamp: new Date().toISOString(),
+      ...result,
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: 'Gagal menjalankan cron pengingat.', error: error.message });
+  }
+});
 
 let cronJobInstance = null;
 function initNotificationScheduler() {
   if (cronJobInstance) return;
   console.log('⏰ Mengaktifkan Background Notification Scheduler (node-cron presisi 1 menit)...');
 
-  // Jalankan setiap 1 menit (* * * * *)
+  // Jalankan setiap 1 menit (* * * * *) pada server non-serverless
   cronJobInstance = cron.schedule('* * * * *', async () => {
     try {
       await sendScheduledReminders();
@@ -2371,6 +2710,7 @@ app.post('/api/posts', async (req, res) => {
       }
     }
 
+    const normalizedScheduledAt = new Date(scheduled_at).toISOString();
     const store = db.getStore ? db.getStore() : null;
     if (store) {
       const newId = store.content_posts.length ? Math.max(...store.content_posts.map((p) => p.id)) + 1 : 1;
@@ -2382,25 +2722,42 @@ app.post('/api/posts', async (req, res) => {
         platform,
         category,
         color_label,
-        scheduled_at: new Date(scheduled_at).toISOString(),
+        scheduled_at: normalizedScheduledAt,
         status,
         stage,
         order_position: parseInt(order_position, 10) || 0,
         thumbnail_url,
         media_url,
         reminder_sent: false,
+        notification_sent: false,
+        pre_reminder_sent: false,
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
       };
       store.content_posts.push(newPost);
       db.saveStore();
 
-      return res.status(201).json({ success: true, message: 'Postingan baru berhasil dijadwalkan.', data: newPost });
+      const emailNotification = await sendScheduleConfirmationEmail({
+        userId: resolvedUserId,
+        title: newPost.judul,
+        description: newPost.caption,
+        platform: newPost.platform,
+        category: newPost.category,
+        scheduledAt: newPost.scheduled_at,
+        status: newPost.status,
+      });
+
+      return res.status(201).json({
+        success: true,
+        message: 'Postingan baru berhasil dijadwalkan.',
+        data: newPost,
+        email_notification: emailNotification,
+      });
     }
 
     const insertQuery = `
-      INSERT INTO content_posts (user_id, judul, caption, platform, category, color_label, scheduled_at, status, stage, order_position, thumbnail_url, media_url, created_at, updated_at)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NOW(), NOW())
+      INSERT INTO content_posts (user_id, judul, caption, platform, category, color_label, scheduled_at, status, stage, order_position, thumbnail_url, media_url, notification_sent, pre_reminder_sent, created_at, updated_at)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, FALSE, FALSE, NOW(), NOW())
       RETURNING *;
     `;
     const result = await db.query(insertQuery, [
@@ -2410,7 +2767,7 @@ app.post('/api/posts', async (req, res) => {
       platform,
       category,
       color_label,
-      scheduled_at,
+      normalizedScheduledAt,
       status,
       stage,
       order_position,
@@ -2418,7 +2775,23 @@ app.post('/api/posts', async (req, res) => {
       media_url,
     ]);
 
-    res.status(201).json({ success: true, message: 'Postingan baru berhasil dijadwalkan.', data: result.rows[0] });
+    const createdPost = result.rows[0];
+    const emailNotification = await sendScheduleConfirmationEmail({
+      userId: createdPost.user_id,
+      title: createdPost.judul,
+      description: createdPost.caption,
+      platform: createdPost.platform,
+      category: createdPost.category,
+      scheduledAt: createdPost.scheduled_at,
+      status: createdPost.status,
+    });
+
+    res.status(201).json({
+      success: true,
+      message: 'Postingan baru berhasil dijadwalkan.',
+      data: createdPost,
+      email_notification: emailNotification,
+    });
   } catch (error) {
     console.error('Create post error:', error);
     res.status(500).json({ success: false, message: 'Gagal membuat jadwal konten.', error: error.message });
@@ -2436,21 +2809,58 @@ app.put('/api/posts/:id', async (req, res) => {
       const pIndex = store.content_posts.findIndex((p) => p.id === parseInt(id, 10));
       if (pIndex === -1) return res.status(404).json({ success: false, message: 'Jadwal tidak ditemukan' });
 
-      if (judul) store.content_posts[pIndex].judul = judul.trim();
-      if (caption !== undefined) store.content_posts[pIndex].caption = caption;
-      if (platform) store.content_posts[pIndex].platform = platform;
-      if (category) store.content_posts[pIndex].category = category;
-      if (color_label) store.content_posts[pIndex].color_label = color_label;
-      if (scheduled_at) store.content_posts[pIndex].scheduled_at = new Date(scheduled_at).toISOString();
-      if (status) store.content_posts[pIndex].status = status;
-      if (stage) store.content_posts[pIndex].stage = stage;
-      if (thumbnail_url !== undefined) store.content_posts[pIndex].thumbnail_url = thumbnail_url;
-      if (media_url !== undefined) store.content_posts[pIndex].media_url = media_url;
-      store.content_posts[pIndex].updated_at = new Date().toISOString();
+      const prev = store.content_posts[pIndex];
+      const nextScheduledIso = scheduled_at ? new Date(scheduled_at).toISOString() : prev.scheduled_at;
+      const timeChanged = Boolean(scheduled_at && new Date(prev.scheduled_at).getTime() !== new Date(nextScheduledIso).getTime());
+      const becameScheduled = (status === 'Scheduled' && prev.status !== 'Scheduled') || (stage === 'scheduled' && prev.stage !== 'scheduled');
+
+      if (judul) prev.judul = judul.trim();
+      if (caption !== undefined) prev.caption = caption;
+      if (platform) prev.platform = platform;
+      if (category) prev.category = category;
+      if (color_label) prev.color_label = color_label;
+      if (scheduled_at) prev.scheduled_at = nextScheduledIso;
+      if (status) prev.status = status;
+      if (stage) prev.stage = stage;
+      if (thumbnail_url !== undefined) prev.thumbnail_url = thumbnail_url;
+      if (media_url !== undefined) prev.media_url = media_url;
+      if (timeChanged) {
+        prev.notification_sent = false;
+        prev.pre_reminder_sent = false;
+      }
+      prev.updated_at = new Date().toISOString();
       db.saveStore();
 
-      return res.json({ success: true, message: 'Jadwal konten berhasil diperbarui.', data: store.content_posts[pIndex] });
+      let emailNotification = null;
+      if (timeChanged || becameScheduled) {
+        emailNotification = await sendScheduleConfirmationEmail({
+          userId: prev.user_id,
+          title: prev.judul,
+          description: prev.caption,
+          platform: prev.platform,
+          category: prev.category,
+          scheduledAt: prev.scheduled_at,
+          status: prev.status,
+          isUpdate: true,
+        });
+      }
+
+      return res.json({
+        success: true,
+        message: 'Jadwal konten berhasil diperbarui.',
+        data: prev,
+        email_notification: emailNotification,
+      });
     }
+
+    const existingRes = await db.query('SELECT * FROM content_posts WHERE id = $1', [id]);
+    if (existingRes.rows.length === 0) return res.status(404).json({ success: false, message: 'Jadwal tidak ditemukan.' });
+    const prevPost = existingRes.rows[0];
+    const nextScheduledIso = scheduled_at ? new Date(scheduled_at).toISOString() : null;
+    const timeChanged = Boolean(
+      nextScheduledIso && new Date(prevPost.scheduled_at).getTime() !== new Date(nextScheduledIso).getTime()
+    );
+    const becameScheduled = (status === 'Scheduled' && prevPost.status !== 'Scheduled') || (stage === 'scheduled' && prevPost.stage !== 'scheduled');
 
     const query = `
       UPDATE content_posts
@@ -2464,14 +2874,48 @@ app.put('/api/posts/:id', async (req, res) => {
           stage = COALESCE($8, stage),
           thumbnail_url = COALESCE($9, thumbnail_url),
           media_url = COALESCE($10, media_url),
+          notification_sent = CASE WHEN $11::boolean THEN FALSE ELSE notification_sent END,
+          pre_reminder_sent = CASE WHEN $11::boolean THEN FALSE ELSE pre_reminder_sent END,
           updated_at = NOW()
-      WHERE id = $11
+      WHERE id = $12
       RETURNING *;
     `;
-    const result = await db.query(query, [judul, caption, platform, category, color_label, scheduled_at, status, stage, thumbnail_url, media_url, id]);
+    const result = await db.query(query, [
+      judul,
+      caption,
+      platform,
+      category,
+      color_label,
+      nextScheduledIso,
+      status,
+      stage,
+      thumbnail_url,
+      media_url,
+      timeChanged,
+      id,
+    ]);
 
-    if (result.rows.length === 0) return res.status(404).json({ success: false, message: 'Jadwal tidak ditemukan.' });
-    res.json({ success: true, message: 'Jadwal konten berhasil diperbarui.', data: result.rows[0] });
+    const updatedPost = result.rows[0];
+    let emailNotification = null;
+    if (timeChanged || becameScheduled) {
+      emailNotification = await sendScheduleConfirmationEmail({
+        userId: updatedPost.user_id,
+        title: updatedPost.judul,
+        description: updatedPost.caption,
+        platform: updatedPost.platform,
+        category: updatedPost.category,
+        scheduledAt: updatedPost.scheduled_at,
+        status: updatedPost.status,
+        isUpdate: true,
+      });
+    }
+
+    res.json({
+      success: true,
+      message: 'Jadwal konten berhasil diperbarui.',
+      data: updatedPost,
+      email_notification: emailNotification,
+    });
   } catch (error) {
     res.status(500).json({ success: false, message: 'Gagal memperbarui jadwal konten.', error: error.message });
   }
@@ -2527,6 +2971,7 @@ app.patch('/api/posts/:id/stage', async (req, res) => {
     const query = `
       UPDATE content_posts 
       SET stage = $1, 
+          status = CASE WHEN $1 = 'scheduled' THEN 'Scheduled' ELSE status END,
           order_position = COALESCE($2, order_position),
           updated_at = NOW()
       WHERE id = $3
@@ -2535,10 +2980,26 @@ app.patch('/api/posts/:id/stage', async (req, res) => {
     const result = await db.query(query, [stage, order_position, id]);
     if (result.rows.length === 0) return res.status(404).json({ success: false, message: 'Post tidak ditemukan' });
 
+    const movedPost = result.rows[0];
+    let emailNotification = null;
+    if (stage === 'scheduled') {
+      emailNotification = await sendScheduleConfirmationEmail({
+        userId: movedPost.user_id,
+        title: movedPost.judul,
+        description: movedPost.caption,
+        platform: movedPost.platform,
+        category: movedPost.category,
+        scheduledAt: movedPost.scheduled_at,
+        status: movedPost.status,
+        isUpdate: true,
+      });
+    }
+
     res.json({
       success: true,
       message: `Posisi kartu berhasil dipindahkan ke tahapan '${stage}' dan tersimpan permanen di database.`,
-      data: result.rows[0],
+      data: movedPost,
+      email_notification: emailNotification,
     });
   } catch (error) {
     res.status(500).json({ success: false, message: 'Gagal memindahkan kartu planner', error: error.message });
@@ -2659,8 +3120,8 @@ app.post('/api/schedules', async (req, res) => {
 
     if (db.isPostgres && db.isPostgres()) {
       const insertQuery = `
-        INSERT INTO schedules (user_id, title, description, platform, category, start_time, end_time, kanban_column, color_label, notification_sent, created_at, updated_at)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, FALSE, NOW(), NOW())
+        INSERT INTO schedules (user_id, title, description, platform, category, start_time, end_time, kanban_column, color_label, notification_sent, pre_reminder_sent, created_at, updated_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, FALSE, FALSE, NOW(), NOW())
         RETURNING *;
       `;
       const result = await db.query(insertQuery, [
@@ -2678,14 +3139,30 @@ app.post('/api/schedules', async (req, res) => {
       // Mirror ke content_posts agar kalender dan drag-drop kanban tetap konsisten
       try {
         await db.query(`
-          INSERT INTO content_posts (user_id, judul, caption, platform, category, color_label, scheduled_at, status, stage, order_position, notification_sent, created_at, updated_at)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, 'Scheduled', $8, 0, FALSE, NOW(), NOW())
+          INSERT INTO content_posts (user_id, judul, caption, platform, category, color_label, scheduled_at, status, stage, order_position, notification_sent, pre_reminder_sent, created_at, updated_at)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, 'Scheduled', $8, 0, FALSE, FALSE, NOW(), NOW())
         `, [resolvedUserId, title.trim(), description.trim(), platform, category, color_label, startIso, kanban_column]);
       } catch (e) {
         console.warn('Sync to content_posts warning:', e.message);
       }
 
-      return res.status(201).json({ success: true, message: 'Agenda baru berhasil dijadwalkan.', data: result.rows[0] });
+      const createdSched = result.rows[0];
+      const emailNotification = await sendScheduleConfirmationEmail({
+        userId: createdSched.user_id,
+        title: createdSched.title,
+        description: createdSched.description,
+        platform: createdSched.platform,
+        category: createdSched.category,
+        scheduledAt: createdSched.start_time,
+        status: 'Scheduled',
+      });
+
+      return res.status(201).json({
+        success: true,
+        message: 'Agenda baru berhasil dijadwalkan.',
+        data: createdSched,
+        email_notification: emailNotification,
+      });
     }
 
     // Local fallback store
@@ -2705,12 +3182,29 @@ app.post('/api/schedules', async (req, res) => {
         kanban_column,
         color_label,
         notification_sent: false,
+        pre_reminder_sent: false,
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
       };
       store.schedules.push(newSched);
       db.saveStore();
-      return res.status(201).json({ success: true, message: 'Agenda baru berhasil dijadwalkan.', data: newSched });
+
+      const emailNotification = await sendScheduleConfirmationEmail({
+        userId: newSched.user_id,
+        title: newSched.title,
+        description: newSched.description,
+        platform: newSched.platform,
+        category: newSched.category,
+        scheduledAt: newSched.start_time,
+        status: 'Scheduled',
+      });
+
+      return res.status(201).json({
+        success: true,
+        message: 'Agenda baru berhasil dijadwalkan.',
+        data: newSched,
+        email_notification: emailNotification,
+      });
     }
   } catch (error) {
     res.status(500).json({ success: false, message: 'Gagal membuat agenda jadwal', error: error.message });
@@ -2724,6 +3218,12 @@ app.put('/api/schedules/:id', async (req, res) => {
     const { title, description, platform, category, start_time, end_time, kanban_column, color_label } = req.body;
 
     if (db.isPostgres && db.isPostgres()) {
+      const existingRes = await db.query('SELECT * FROM schedules WHERE id = $1', [id]);
+      if (existingRes.rows.length === 0) return res.status(404).json({ success: false, message: 'Jadwal tidak ditemukan' });
+      const prevSched = existingRes.rows[0];
+      const nextStartIso = start_time ? new Date(start_time).toISOString() : null;
+      const timeChanged = Boolean(nextStartIso && new Date(prevSched.start_time).getTime() !== new Date(nextStartIso).getTime());
+
       const updateQuery = `
         UPDATE schedules
         SET title = COALESCE($1, title),
@@ -2734,8 +3234,10 @@ app.put('/api/schedules/:id', async (req, res) => {
             end_time = COALESCE($6, end_time),
             kanban_column = COALESCE($7, kanban_column),
             color_label = COALESCE($8, color_label),
+            notification_sent = CASE WHEN $9::boolean THEN FALSE ELSE notification_sent END,
+            pre_reminder_sent = CASE WHEN $9::boolean THEN FALSE ELSE pre_reminder_sent END,
             updated_at = NOW()
-        WHERE id = $9
+        WHERE id = $10
         RETURNING *;
       `;
       const result = await db.query(updateQuery, [
@@ -2743,31 +3245,78 @@ app.put('/api/schedules/:id', async (req, res) => {
         description !== undefined ? description.trim() : null,
         platform,
         category,
-        start_time ? new Date(start_time).toISOString() : null,
+        nextStartIso,
         end_time ? new Date(end_time).toISOString() : null,
         kanban_column,
         color_label,
+        timeChanged,
         id,
       ]);
-      if (result.rows.length === 0) return res.status(404).json({ success: false, message: 'Jadwal tidak ditemukan' });
-      return res.json({ success: true, message: 'Jadwal berhasil diperbarui.', data: result.rows[0] });
+      const updatedSched = result.rows[0];
+      let emailNotification = null;
+      if (timeChanged) {
+        emailNotification = await sendScheduleConfirmationEmail({
+          userId: updatedSched.user_id,
+          title: updatedSched.title,
+          description: updatedSched.description,
+          platform: updatedSched.platform,
+          category: updatedSched.category,
+          scheduledAt: updatedSched.start_time,
+          status: 'Scheduled',
+          isUpdate: true,
+        });
+      }
+      return res.json({
+        success: true,
+        message: 'Jadwal berhasil diperbarui.',
+        data: updatedSched,
+        email_notification: emailNotification,
+      });
     }
 
     const store = db.getStore ? db.getStore() : null;
     if (store && store.schedules) {
       const idx = store.schedules.findIndex((s) => s.id === parseInt(id, 10));
       if (idx === -1) return res.status(404).json({ success: false, message: 'Jadwal tidak ditemukan' });
-      if (title) store.schedules[idx].title = title.trim();
-      if (description !== undefined) store.schedules[idx].description = description.trim();
-      if (platform) store.schedules[idx].platform = platform;
-      if (category) store.schedules[idx].category = category;
-      if (start_time) store.schedules[idx].start_time = new Date(start_time).toISOString();
-      if (end_time !== undefined) store.schedules[idx].end_time = end_time ? new Date(end_time).toISOString() : null;
-      if (kanban_column) store.schedules[idx].kanban_column = kanban_column;
-      if (color_label) store.schedules[idx].color_label = color_label;
-      store.schedules[idx].updated_at = new Date().toISOString();
+      const prev = store.schedules[idx];
+      const nextStartIso = start_time ? new Date(start_time).toISOString() : prev.start_time;
+      const timeChanged = Boolean(start_time && new Date(prev.start_time).getTime() !== new Date(nextStartIso).getTime());
+
+      if (title) prev.title = title.trim();
+      if (description !== undefined) prev.description = description.trim();
+      if (platform) prev.platform = platform;
+      if (category) prev.category = category;
+      if (start_time) prev.start_time = nextStartIso;
+      if (end_time !== undefined) prev.end_time = end_time ? new Date(end_time).toISOString() : null;
+      if (kanban_column) prev.kanban_column = kanban_column;
+      if (color_label) prev.color_label = color_label;
+      if (timeChanged) {
+        prev.notification_sent = false;
+        prev.pre_reminder_sent = false;
+      }
+      prev.updated_at = new Date().toISOString();
       db.saveStore();
-      return res.json({ success: true, message: 'Jadwal berhasil diperbarui.', data: store.schedules[idx] });
+
+      let emailNotification = null;
+      if (timeChanged) {
+        emailNotification = await sendScheduleConfirmationEmail({
+          userId: prev.user_id,
+          title: prev.title,
+          description: prev.description,
+          platform: prev.platform,
+          category: prev.category,
+          scheduledAt: prev.start_time,
+          status: 'Scheduled',
+          isUpdate: true,
+        });
+      }
+
+      return res.json({
+        success: true,
+        message: 'Jadwal berhasil diperbarui.',
+        data: prev,
+        email_notification: emailNotification,
+      });
     }
   } catch (error) {
     res.status(500).json({ success: false, message: 'Gagal memperbarui jadwal', error: error.message });
@@ -3083,15 +3632,27 @@ app.get('/api/article-logs', async (req, res) => {
 // GET /api/settings
 app.get('/api/settings', async (req, res) => {
   try {
+    const maskEmailSettings = (emailObj) => {
+      if (!emailObj) return emailObj;
+      return {
+        ...emailObj,
+        smtp_pass: emailObj.smtp_pass ? '••••••••••••••••' : '',
+      };
+    };
+
     const store = db.getStore ? db.getStore() : null;
     if (store && store.web_settings) {
-      return res.json({ success: true, data: store.web_settings });
+      const safeSettings = {
+        ...store.web_settings,
+        email: maskEmailSettings(store.web_settings.email),
+      };
+      return res.json({ success: true, data: safeSettings });
     }
 
     const result = await db.query('SELECT key, value FROM web_settings');
     const settings = {};
     result.rows.forEach((r) => {
-      settings[r.key] = r.value;
+      settings[r.key] = r.key === 'email' ? maskEmailSettings(r.value) : r.value;
     });
     res.json({ success: true, data: settings });
   } catch (error) {
@@ -3125,13 +3686,28 @@ app.put('/api/settings/general', async (req, res) => {
 // PUT /api/settings/email (Email System: SMTP & Templates)
 app.put('/api/settings/email', async (req, res) => {
   try {
-    const payload = req.body;
+    const payload = { ...req.body };
+    const isMaskedOrEmpty = (val) => !val || !String(val).trim() || /^•+$/.test(String(val).trim());
     const store = db.getStore ? db.getStore() : null;
 
     if (store) {
+      if (isMaskedOrEmpty(payload.smtp_pass) && store.web_settings?.email?.smtp_pass) {
+        payload.smtp_pass = store.web_settings.email.smtp_pass;
+      }
       store.web_settings.email = { ...store.web_settings.email, ...payload };
       db.saveStore();
-      return res.json({ success: true, message: 'Konfigurasi SMTP dan Template Email berhasil disimpan.', data: store.web_settings.email });
+      return res.json({
+        success: true,
+        message: 'Konfigurasi SMTP dan Template Email berhasil disimpan.',
+        data: { ...store.web_settings.email, smtp_pass: store.web_settings.email.smtp_pass ? '••••••••••••••••' : '' },
+      });
+    }
+
+    if (isMaskedOrEmpty(payload.smtp_pass)) {
+      const existingRes = await db.query("SELECT value FROM web_settings WHERE key = 'email'");
+      if (existingRes.rows.length > 0 && existingRes.rows[0].value?.smtp_pass) {
+        payload.smtp_pass = existingRes.rows[0].value.smtp_pass;
+      }
     }
 
     await db.query(
@@ -3139,7 +3715,11 @@ app.put('/api/settings/email', async (req, res) => {
        ON CONFLICT (key) DO UPDATE SET value = $1, updated_at = NOW();`,
       [JSON.stringify(payload)]
     );
-    res.json({ success: true, message: 'Konfigurasi SMTP dan Template Email berhasil disimpan.', data: payload });
+    res.json({
+      success: true,
+      message: 'Konfigurasi SMTP dan Template Email berhasil disimpan.',
+      data: { ...payload, smtp_pass: payload.smtp_pass ? '••••••••••••••••' : '' },
+    });
   } catch (error) {
     res.status(500).json({ success: false, message: 'Gagal menyimpan konfigurasi email', error: error.message });
   }
@@ -3152,8 +3732,21 @@ app.post('/api/settings/email/test', async (req, res) => {
     const subject = 'Test Pengiriman Email Sistem ContentHub';
     const bodyText = `Halo!\n\nIni adalah email uji coba dari panel Admin Pengaturan Email ContentHub.\nKredensial SMTP dan sistem pengiriman notifikasi berfungsi secara normal.\n\nSalam,\nTim Pengembang Amigos`;
 
-    await sendEmailNotification(test_email, subject, bodyText, 'general');
-    res.json({ success: true, message: `Email uji coba berhasil dikirim ke ${test_email}. Cek log server atau kotak masuk Anda.` });
+    const sendRes = await sendEmailNotification(test_email, subject, bodyText, 'general');
+    if (sendRes?.simulated) {
+      return res.json({
+        success: true,
+        simulated: true,
+        delivered: false,
+        message: `Mode Simulasi: Kredensial SMTP asli (App Password Gmail) belum terkonfigurasi di server Vercel maupun Pengaturan Email Admin, sehingga email ke ${test_email} belum terkirim.`,
+      });
+    }
+    res.json({
+      success: true,
+      simulated: false,
+      delivered: true,
+      message: `Email uji coba berhasil dikirim ke ${test_email}. Silakan periksa kotak masuk / folder spam Anda.`,
+    });
   } catch (error) {
     res.status(500).json({ success: false, message: 'Gagal mengirim test email', error: error.message });
   }
