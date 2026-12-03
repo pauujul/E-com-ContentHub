@@ -278,9 +278,11 @@ export default function DashboardPage() {
                             {platformInitial}
                           </div>
                           <div>
-                            <h4 className="font-bold text-sm text-on-surface">{post.title}</h4>
+                            <h4 className="font-bold text-sm text-on-surface">{post.judul || post.title}</h4>
                             <p className="text-xs text-on-surface-variant">
-                              {post.scheduled_date || 'Hari Ini'} • {post.scheduled_time || '10:00 WIB'} • {post.platform || 'Instagram'}
+                              {post.scheduled_date || (post.scheduled_at ? new Date(post.scheduled_at).toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' }) : 'Hari Ini')} •{' '}
+                              {post.scheduled_time || (post.scheduled_at ? new Date(post.scheduled_at).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', hour12: false }) : '10:00')} •{' '}
+                              {post.platform || 'Instagram'}
                             </p>
                           </div>
                         </div>

@@ -206,6 +206,11 @@ export const api = {
     return res.data;
   },
 
+  attachPostTemplate: async (id, templateData) => {
+    const res = await apiClient.patch(`/posts/${id}/template`, templateData);
+    return res.data;
+  },
+
   deletePost: async (id) => {
     const res = await apiClient.delete(`/posts/${id}`);
     return res.data;
@@ -237,6 +242,11 @@ export const api = {
 
   updateScheduleItem: async (id, patchData) => {
     const res = await apiClient.patch(`/schedules/${id}`, patchData);
+    return res.data;
+  },
+
+  attachScheduleTemplate: async (id, templateData) => {
+    const res = await apiClient.patch(`/schedules/${id}/template`, templateData);
     return res.data;
   },
 

@@ -1,56 +1,130 @@
-import React, { useState } from 'react';
-import { Link, useSearchParams, useNavigate } from 'react-router-dom';
+import React, { useState, useEffect } from 'react';
+import { Link, useSearchParams, useNavigate, useLocation } from 'react-router-dom';
 import Sidebar from '../components/Sidebar';
 import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { useUpgradeModal } from '../context/UpgradeModalContext';
+import {
+  TEMPLATE_LINK_MODES,
+  TEMPLATE_LINK_STORAGE_KEY,
+  saveTemplateLinkContext,
+  clearTemplateLinkContext,
+  getLocalTimezoneBadge,
+} from '../utils/templateLinkContext';
+
+function getTodayLocalISO() {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+}
 
 export default function AddTemplatePage() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
-  const { currentUser, isFreeTier } = useAuth();
+  const location = useLocation();
+  const { currentUser } = useAuth();
   const { openUpgradeModal } = useUpgradeModal();
 
-  const dateParam = searchParams.get('date'); // Format ISO: YYYY-MM-DD
+  const dateParam = searchParams.get('date');
   const timeParam = searchParams.get('time') || '19:00';
-  const displayDateParam = searchParams.get('displayDate');
+  const restoreDraftParam = searchParams.get('restoreDraft') === '1';
 
-  // Hitung tanggal target secara aman
-  let targetDateObj;
-  if (dateParam && dateParam.includes('-')) {
-    targetDateObj = new Date(`${dateParam}T${timeParam.length === 5 ? timeParam + ':00' : '19:00:00'}`);
-  } else {
-    targetDateObj = new Date();
-  }
+  const getInitialDraft = () => {
+    const stateDraft = location.state?.restoreDraft || null;
+    if (stateDraft && stateDraft.mode === TEMPLATE_LINK_MODES.CREATE_WITH_TEMPLATE) {
+      return stateDraft;
+    }
+    if (restoreDraftParam) {
+      try {
+        const raw = sessionStorage.getItem(TEMPLATE_LINK_STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed?.mode === TEMPLATE_LINK_MODES.CREATE_WITH_TEMPLATE) {
+            return parsed;
+          }
+        }
+      } catch (e) {}
+    }
+    return null;
+  };
 
-  const validTargetDate = !isNaN(targetDateObj.getTime()) ? targetDateObj : new Date();
-  const standardDateISO = validTargetDate.toISOString().split('T')[0]; // YYYY-MM-DD
+  const initialDraft = getInitialDraft();
 
-  const formattedDateTitle = displayDateParam
-    ? decodeURIComponent(displayDateParam)
-    : validTargetDate.toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
-
+  const [scheduledDate, setScheduledDate] = useState(
+    initialDraft?.date || (dateParam && dateParam.includes('-') ? dateParam : getTodayLocalISO())
+  );
+  const [scheduledTime, setScheduledTime] = useState(
+    initialDraft?.time || (timeParam && timeParam.length >= 5 ? timeParam.slice(0, 5) : '19:00')
+  );
+  const [postTitle, setPostTitle] = useState(initialDraft?.title || '');
+  const [platform, setPlatform] = useState(initialDraft?.platform || 'Instagram');
+  const [caption, setCaption] = useState(
+    initialDraft?.caption ?? 'Draf konten terjadwal via ContentHub & Canva integration.'
+  );
   const [saving, setSaving] = useState(false);
-  const [postTitle, setPostTitle] = useState('Agenda Konten Baru Canva');
-  const [platform, setPlatform] = useState('Instagram');
-  const [caption, setCaption] = useState('Draf konten terjadwal via ContentHub & Canva integration.');
+  const [validationError, setValidationError] = useState('');
 
+  useEffect(() => {
+    if (!restoreDraftParam && dateParam && dateParam.includes('-')) {
+      setScheduledDate(dateParam);
+    }
+    if (!restoreDraftParam && timeParam) {
+      setScheduledTime(timeParam.slice(0, 5));
+    }
+  }, [dateParam, timeParam, restoreDraftParam]);
+
+  const parsedTargetDate = new Date(`${scheduledDate}T${scheduledTime || '19:00'}:00`);
+  const isValidDate = !isNaN(parsedTargetDate.getTime());
+  const formattedDateTitle = isValidDate
+    ? parsedTargetDate.toLocaleDateString('id-ID', {
+        weekday: 'long',
+        day: 'numeric',
+        month: 'long',
+        year: 'numeric',
+      })
+    : 'Tanggal Belum Dipilih';
+
+  const tzLabel = getLocalTimezoneBadge();
+
+  const validateScheduleForm = () => {
+    if (!postTitle.trim()) {
+      setValidationError('Harap isi Judul Postingan / Agenda terlebih dahulu.');
+      return false;
+    }
+    if (!platform.trim()) {
+      setValidationError('Harap pilih Platform media sosial terlebih dahulu.');
+      return false;
+    }
+    if (!scheduledDate || !scheduledTime || !isValidDate) {
+      setValidationError('Harap tentukan Tanggal dan Jam Upload yang valid terlebih dahulu.');
+      return false;
+    }
+    setValidationError('');
+    return true;
+  };
+
+  // ALUR 1 (Awal): Simpan jadwal langsung tanpa template
   const handleSaveDraft = async () => {
+    if (!validateScheduleForm()) return;
+
     setSaving(true);
     try {
-      const scheduledIsoString = validTargetDate.toISOString();
+      const scheduledIsoString = parsedTargetDate.toISOString();
 
       const res = await api.createPost({
         user_id: currentUser?.id || 1,
-        judul: postTitle,
-        caption: caption,
-        platform: platform,
+        judul: postTitle.trim(),
+        caption: caption.trim(),
+        platform,
         category: 'Promosi UMKM',
         scheduled_at: scheduledIsoString,
         status: 'Scheduled',
         stage: 'scheduled',
+        template_id: null,
+        template_title: null,
+        canva_url: null,
       });
 
+      clearTemplateLinkContext();
       window.dispatchEvent(new CustomEvent('contenthub:schedule-updated'));
 
       const emailNotif = res?.email_notification;
@@ -60,10 +134,15 @@ export default function AddTemplatePage() {
         ? 'simulated'
         : emailNotif?.skippedReason || 'none';
 
-      // Arahkan ke kalender pada bulan target yang baru saja dijadwalkan
-      const targetMonth = validTargetDate.getMonth();
-      const targetYear = validTargetDate.getFullYear();
-      navigate(`/calendar?month=${targetMonth}&year=${targetYear}&scheduled=1&emailStatus=${encodeURIComponent(emailStatus)}`);
+      const targetMonth = parsedTargetDate.getMonth();
+      const targetYear = parsedTargetDate.getFullYear();
+      const createdId = res?.data?.id || '';
+
+      navigate(
+        `/calendar?month=${targetMonth}&year=${targetYear}&scheduled=1&newPostId=${createdId}&emailStatus=${encodeURIComponent(
+          emailStatus
+        )}`
+      );
     } catch (err) {
       console.error('Error creating post draft:', err);
       if (err.response?.data?.code === 'FREE_WEEKLY_LIMIT_REACHED' || err.message?.includes('kuota')) {
@@ -73,12 +152,39 @@ export default function AddTemplatePage() {
           maxLimit: 3,
         });
       } else {
-        alert(err.response?.data?.message || 'Gagal menyimpan agenda.');
-        navigate('/calendar');
+        setValidationError(err.response?.data?.message || 'Gagal menyimpan agenda.');
       }
     } finally {
       setSaving(false);
     }
+  };
+
+  // ALUR 2: Validasi form -> simpan draf ke context + sessionStorage -> navigasi ke Template Library
+  const handleOpenTemplateForSchedule = () => {
+    if (!validateScheduleForm()) return;
+
+    const draftContext = {
+      mode: TEMPLATE_LINK_MODES.CREATE_WITH_TEMPLATE,
+      title: postTitle.trim(),
+      judul: postTitle.trim(),
+      platform,
+      caption: caption.trim(),
+      date: scheduledDate,
+      time: scheduledTime,
+      displayDate: formattedDateTitle,
+      scheduledAt: parsedTargetDate.toISOString(),
+      category: 'Promosi UMKM',
+      status: 'Scheduled',
+      stage: 'scheduled',
+      returnTo: `/templates/add?date=${encodeURIComponent(scheduledDate)}&time=${encodeURIComponent(
+        scheduledTime
+      )}&restoreDraft=1`,
+    };
+
+    saveTemplateLinkContext(draftContext);
+    navigate('/templates?mode=create-with-template', {
+      state: { templateLinkContext: draftContext },
+    });
   };
 
   return (
@@ -111,42 +217,53 @@ export default function AddTemplatePage() {
                 {formattedDateTitle}
               </h2>
               <p className="text-primary font-extrabold text-sm mb-2">
-                Pukul {timeParam} {(-new Date().getTimezoneOffset() === 480 ? 'WITA' : -new Date().getTimezoneOffset() === 540 ? 'WIT' : 'WIB')}
+                Pukul {scheduledTime} {tzLabel}
               </p>
               <p className="text-slate-500 max-w-md mx-auto text-xs font-medium leading-relaxed">
-                Slot waktu posting Anda telah dikonfirmasi. Tentukan judul postingan dan Anda dapat langsung menyimpannya atau mengedit visual template Canva.
+                Lengkapi detail jadwal konten Anda, lalu simpan langsung atau pilih template desain Canva untuk ditautkan.
               </p>
             </div>
 
-            {/* Input Form Sederhana */}
+            {validationError && (
+              <div className="mb-5 p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-bold flex items-center gap-2 text-left">
+                <span className="material-symbols-outlined text-base text-red-600 flex-shrink-0">error</span>
+                <span>{validationError}</span>
+              </div>
+            )}
+
+            {/* Form Jadwal Konten */}
             <div className="space-y-4 text-left mb-6">
               <div>
                 <label className="text-xs font-bold uppercase tracking-wider text-slate-500 block mb-1">
-                  Judul Postingan / Agenda
+                  Judul Postingan / Agenda <span className="text-red-500">*</span>
                 </label>
                 <input
                   type="text"
                   value={postTitle}
-                  onChange={(e) => setPostTitle(e.target.value)}
+                  onChange={(e) => {
+                    setPostTitle(e.target.value);
+                    if (validationError) setValidationError('');
+                  }}
                   className="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-xs sm:text-sm font-bold text-slate-800 focus:ring-2 focus:ring-primary focus:outline-none"
-                  placeholder="Contoh: Menu Donat Cokelat Lumer Special"
+                  placeholder="Contoh: Promo Flash Sale Donat Cokelat Lumer"
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="text-xs font-bold uppercase tracking-wider text-slate-500 block mb-1">
-                    Platform
+                    Platform <span className="text-red-500">*</span>
                   </label>
                   <select
                     value={platform}
                     onChange={(e) => setPlatform(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 focus:ring-2 focus:ring-primary"
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 focus:ring-2 focus:ring-primary"
                   >
                     <option value="Instagram">Instagram</option>
                     <option value="TikTok">TikTok</option>
                     <option value="Facebook">Facebook</option>
                     <option value="Threads">Threads</option>
+                    <option value="YouTube">YouTube</option>
                   </select>
                 </div>
 
@@ -158,7 +275,39 @@ export default function AddTemplatePage() {
                     type="text"
                     readOnly
                     value="Terjadwal di Kalender"
-                    className="w-full px-3 py-2 rounded-xl bg-slate-100 border border-slate-200 text-xs font-bold text-slate-600"
+                    className="w-full px-3 py-2.5 rounded-xl bg-slate-100 border border-slate-200 text-xs font-bold text-slate-600"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-bold uppercase tracking-wider text-slate-500 block mb-1">
+                    Tanggal Upload <span className="text-red-500">*</span>
+                  </label>
+                  <input
+                    type="date"
+                    value={scheduledDate}
+                    onChange={(e) => {
+                      setScheduledDate(e.target.value);
+                      if (validationError) setValidationError('');
+                    }}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 focus:ring-2 focus:ring-primary focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-xs font-bold uppercase tracking-wider text-slate-500 block mb-1">
+                    Jam Upload ({tzLabel}) <span className="text-red-500">*</span>
+                  </label>
+                  <input
+                    type="time"
+                    value={scheduledTime}
+                    onChange={(e) => {
+                      setScheduledTime(e.target.value);
+                      if (validationError) setValidationError('');
+                    }}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 focus:ring-2 focus:ring-primary focus:outline-none"
                   />
                 </div>
               </div>
@@ -193,19 +342,21 @@ export default function AddTemplatePage() {
                 type="button"
                 onClick={handleSaveDraft}
                 disabled={saving}
-                className="w-full py-3.5 rounded-xl text-white font-extrabold text-xs sm:text-sm flex items-center justify-center gap-2 bg-gradient-primary shadow-md shadow-primary/25 hover:scale-[1.01] active:scale-95 transition-all"
+                className="w-full py-3.5 rounded-xl text-white font-extrabold text-xs sm:text-sm flex items-center justify-center gap-2 bg-gradient-primary shadow-md shadow-primary/25 hover:scale-[1.01] active:scale-95 transition-all disabled:opacity-60 cursor-pointer"
               >
                 <span className="material-symbols-outlined text-lg">check_circle</span>
                 <span>{saving ? 'Menyimpan...' : 'Simpan Jadwal ke Kalender Sekarang'}</span>
               </button>
 
-              <Link
-                to={`/templates?scheduledDate=${standardDateISO}&time=${timeParam}`}
-                className="w-full py-3 rounded-xl text-primary font-bold text-xs hover:bg-slate-50 transition-colors border border-primary/25 flex items-center justify-center gap-1.5"
+              <button
+                type="button"
+                onClick={handleOpenTemplateForSchedule}
+                disabled={saving}
+                className="w-full py-3 rounded-xl text-primary font-bold text-xs hover:bg-primary/5 transition-colors border border-primary/25 flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
               >
                 <span className="material-symbols-outlined text-base">palette</span>
-                <span>+ Buka Template Canva untuk Jadwal Ini</span>
-              </Link>
+                <span>+ Buka Template untuk Jadwal Ini</span>
+              </button>
             </div>
 
             <div className="mt-6 pt-4 border-t border-slate-100 flex justify-between items-center text-[11px] uppercase tracking-wider font-bold text-slate-400">

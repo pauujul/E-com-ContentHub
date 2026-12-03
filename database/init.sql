@@ -92,8 +92,36 @@ CREATE TABLE order_items (
 );
 
 -- ============================================================
--- 6. TABEL CONTENT POSTS (CALENDAR & DRAG-AND-DROP KANBAN PLANNER)
--- Terhubung ke users dengan ON DELETE CASCADE
+-- 6. TABEL TEMPLATES & KATEGORI TEMPLATE
+-- ============================================================
+
+CREATE TABLE template_categories (
+    id SERIAL PRIMARY KEY,
+    nama_kategori VARCHAR(100) NOT NULL,
+    deskripsi TEXT
+);
+
+CREATE TABLE content_templates (
+    id SERIAL PRIMARY KEY,
+    category_id INT REFERENCES template_categories(id) ON DELETE CASCADE,
+    title VARCHAR(255) NOT NULL,
+    description TEXT,
+    copywriting_idea TEXT,
+    category VARCHAR(100) NOT NULL DEFAULT 'Promosi',
+    format_ratio VARCHAR(50) NOT NULL DEFAULT '1:1',
+    access_tier VARCHAR(50) NOT NULL DEFAULT 'free',
+    thumbnail_url TEXT,
+    canva_url TEXT,
+    canva_link TEXT,
+    is_premium BOOLEAN NOT NULL DEFAULT FALSE,
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+-- ============================================================
+-- 7. TABEL CONTENT POSTS & SCHEDULES (CALENDAR & KANBAN PLANNER)
+-- Terhubung ke users & content_templates (opsional)
 -- ============================================================
 CREATE TABLE content_posts (
     id SERIAL PRIMARY KEY,
@@ -109,16 +137,15 @@ CREATE TABLE content_posts (
     order_position INT NOT NULL DEFAULT 0,
     media_url VARCHAR(500),
     thumbnail_url VARCHAR(500),
+    template_id INT NULL REFERENCES content_templates(id) ON DELETE SET NULL,
+    template_title VARCHAR(255) NULL,
+    canva_url TEXT NULL,
     reminder_sent BOOLEAN NOT NULL DEFAULT FALSE,
     notification_sent BOOLEAN NOT NULL DEFAULT FALSE,
     pre_reminder_sent BOOLEAN NOT NULL DEFAULT FALSE,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
-
--- ============================================================
--- 7. TABEL TEMPLATES & KATEGORI TEMPLATE
--- ============================================================
 
 CREATE TABLE schedules (
     id SERIAL PRIMARY KEY,
@@ -131,27 +158,13 @@ CREATE TABLE schedules (
     end_time TIMESTAMP WITH TIME ZONE,
     kanban_column VARCHAR(50) DEFAULT 'backlog',
     color_label VARCHAR(100) DEFAULT 'bg-blue-50 text-blue-700 border-blue-200',
+    template_id INT NULL REFERENCES content_templates(id) ON DELETE SET NULL,
+    template_title VARCHAR(255) NULL,
+    canva_url TEXT NULL,
     notification_sent BOOLEAN DEFAULT FALSE,
     pre_reminder_sent BOOLEAN DEFAULT FALSE,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
-);
-
-CREATE TABLE template_categories (
-    id SERIAL PRIMARY KEY,
-    nama_kategori VARCHAR(100) NOT NULL,
-    deskripsi TEXT
-);
-
-CREATE TABLE content_templates (
-    id SERIAL PRIMARY KEY,
-    category_id INT NOT NULL REFERENCES template_categories(id) ON DELETE CASCADE,
-    title VARCHAR(150) NOT NULL,
-    copywriting_idea TEXT NOT NULL,
-    thumbnail_url VARCHAR(500),
-    canva_link VARCHAR(500),
-    is_premium BOOLEAN NOT NULL DEFAULT FALSE,
-    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 
 -- ============================================================

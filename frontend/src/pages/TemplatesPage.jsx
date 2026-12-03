@@ -1,10 +1,16 @@
-import React, { useState, useEffect } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import React, { useState, useEffect, useMemo } from 'react';
+import { useNavigate, useSearchParams, useLocation } from 'react-router-dom';
 import Navbar from '../components/Navbar';
 import Sidebar from '../components/Sidebar';
 import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { useUpgradeModal } from '../context/UpgradeModalContext';
+import {
+  TEMPLATE_LINK_MODES,
+  readTemplateLinkContext,
+  clearTemplateLinkContext,
+  formatScheduleBannerTime,
+} from '../utils/templateLinkContext';
 
 export default function TemplatesPage() {
   const [templates, setTemplates] = useState([]);
@@ -12,10 +18,25 @@ export default function TemplatesPage() {
   const [error, setError] = useState(null);
   const [activeFilter, setActiveFilter] = useState('All');
   const [searchTerm, setSearchTerm] = useState('');
+  const [savingTemplateId, setSavingTemplateId] = useState(null);
+  const [actionError, setActionError] = useState('');
 
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const location = useLocation();
   const { isFreeTier, currentUser } = useAuth();
   const { openUpgradeModal } = useUpgradeModal();
+
+  // Mode resmi: 'attach-existing' (Alur 1) atau 'create-with-template' (Alur 2), selain itu null (Mode Normal)
+  const linkContext = useMemo(
+    () => readTemplateLinkContext(searchParams, location.state),
+    [searchParams, location.state]
+  );
+
+  const isAttachExisting =
+    linkContext?.mode === TEMPLATE_LINK_MODES.ATTACH_EXISTING && Boolean(linkContext?.scheduleId);
+  const isCreateWithTemplate = linkContext?.mode === TEMPLATE_LINK_MODES.CREATE_WITH_TEMPLATE;
+  const isSelectionMode = isAttachExisting || isCreateWithTemplate;
 
   // Reset scroll ke atas saat halaman dibuka
   useEffect(() => {
@@ -45,7 +66,137 @@ export default function TemplatesPage() {
     fetchTemplates();
   }, []);
 
+  // Batal keluar dari mode pemilihan template
+  const handleCancelSelection = () => {
+    if (savingTemplateId !== null) return;
+    if (isAttachExisting) {
+      const targetUrl = linkContext.returnTo || `/calendar/agenda/${linkContext.scheduleId}`;
+      clearTemplateLinkContext();
+      navigate(targetUrl);
+      return;
+    }
+    if (isCreateWithTemplate) {
+      const targetUrl = linkContext.returnTo || '/templates/add?restoreDraft=1';
+      navigate(targetUrl, { state: { restoreDraft: linkContext } });
+      return;
+    }
+    clearTemplateLinkContext();
+    navigate('/calendar');
+  };
+
+  // Handler utama untuk Alur 1 & Alur 2 saat tombol "Tambahkan ke Jadwal" diklik
+  const handleSelectTemplateForSchedule = async (tpl, e) => {
+    if (e) e.stopPropagation();
+    if (savingTemplateId !== null) return;
+
+    const isPremium = (tpl.access_tier || tpl.tier || '').toLowerCase() === 'premium' || Boolean(tpl.is_premium);
+    const isLocked = Boolean(tpl.is_locked) || (isFreeTier && isPremium);
+    if (isLocked) {
+      openUpgradeModal({
+        reason: 'premium_template',
+        templateTitle: tpl.title,
+      });
+      return;
+    }
+
+    const canvaLink = tpl.canva_url || tpl.canva_link || '';
+    const thumbUrl = tpl.thumbnail_url || tpl.image || null;
+
+    setSavingTemplateId(tpl.id);
+    setActionError('');
+
+    try {
+      if (isAttachExisting) {
+        // ALUR 1: PATCH menautkan template ke scheduleId yang sudah ada
+        const res = await api.attachPostTemplate(linkContext.scheduleId, {
+          template_id: tpl.id,
+          template_title: tpl.title,
+          canva_url: canvaLink,
+          thumbnail_url: thumbUrl,
+        });
+
+        clearTemplateLinkContext();
+        window.dispatchEvent(new CustomEvent('contenthub:schedule-updated'));
+
+        const toastMessage =
+          res?.message && tpl.title
+            ? `Template "${tpl.title}" berhasil ditautkan ke jadwal "${linkContext.title || 'Agenda'}"!`
+            : 'Template Canva berhasil ditautkan ke jadwal!';
+
+        navigate(`/calendar/agenda/${linkContext.scheduleId}?attached=1`, {
+          state: { toastMessage },
+        });
+        return;
+      }
+
+      if (isCreateWithTemplate) {
+        // ALUR 2: POST menyimpan jadwal baru + data template dalam 1 request bersih
+        const scheduledAtIso = linkContext.scheduledAt || new Date(`${linkContext.date}T${linkContext.time || '19:00'}:00`).toISOString();
+        const res = await api.createPost({
+          user_id: currentUser?.id || 1,
+          judul: linkContext.title || linkContext.judul,
+          caption: linkContext.caption || '',
+          platform: linkContext.platform || 'Instagram',
+          category: linkContext.category || 'Promosi UMKM',
+          scheduled_at: scheduledAtIso,
+          status: linkContext.status || 'Scheduled',
+          stage: linkContext.stage || 'scheduled',
+          template_id: tpl.id,
+          template_title: tpl.title,
+          canva_url: canvaLink,
+          thumbnail_url: thumbUrl,
+        });
+
+        clearTemplateLinkContext();
+        window.dispatchEvent(new CustomEvent('contenthub:schedule-updated'));
+
+        const targetDate = new Date(scheduledAtIso);
+        const targetMonth = !isNaN(targetDate.getTime()) ? targetDate.getMonth() : new Date().getMonth();
+        const targetYear = !isNaN(targetDate.getTime()) ? targetDate.getFullYear() : new Date().getFullYear();
+        const createdId = res?.data?.id || '';
+
+        const emailNotif = res?.email_notification;
+        const emailStatus = emailNotif?.delivered
+          ? 'sent'
+          : emailNotif?.simulated
+          ? 'simulated'
+          : emailNotif?.skippedReason || 'none';
+
+        navigate(
+          `/calendar?month=${targetMonth}&year=${targetYear}&scheduled=1&newPostId=${createdId}&templateTitle=${encodeURIComponent(
+            tpl.title
+          )}&emailStatus=${encodeURIComponent(emailStatus)}`
+        );
+      }
+    } catch (err) {
+      console.error('Gagal memproses penautan template ke jadwal:', err);
+      const errCode = err.response?.data?.code;
+      if (errCode === 'FREE_WEEKLY_LIMIT_REACHED' || err.message?.includes('kuota')) {
+        openUpgradeModal({
+          reason: 'agenda_limit',
+          currentCount: 3,
+          maxLimit: 3,
+        });
+      } else if (errCode === 'FEATURE_LOCKED_PREMIUM_TEMPLATE') {
+        openUpgradeModal({
+          reason: 'premium_template',
+          templateTitle: tpl.title,
+        });
+      } else {
+        setActionError(err.response?.data?.message || err.message || 'Gagal menyimpan template ke jadwal.');
+      }
+    } finally {
+      setSavingTemplateId(null);
+    }
+  };
+
+  // Handler Mode Normal (di luar 2 alur jadwal)
   const handleTemplateClick = (tpl) => {
+    if (isSelectionMode) {
+      handleSelectTemplateForSchedule(tpl);
+      return;
+    }
+
     const isPremium = (tpl.access_tier || tpl.tier || '').toLowerCase() === 'premium' || Boolean(tpl.is_premium);
     const isLocked = Boolean(tpl.is_locked) || (isFreeTier && isPremium);
 
@@ -101,6 +252,10 @@ export default function TemplatesPage() {
     { key: '9:16', label: 'Format 9:16' },
   ];
 
+  const bannerScheduleTime = linkContext
+    ? formatScheduleBannerTime(linkContext.scheduledAt, linkContext.date, linkContext.time)
+    : '';
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-800">
       <Navbar />
@@ -108,6 +263,61 @@ export default function TemplatesPage() {
 
       <main className="ml-0 md:ml-64 flex-1 p-6 sm:p-8 pt-6 min-h-screen">
         <div className="max-w-7xl mx-auto space-y-8">
+          {/* Context Banner Khusus Alur 1 & Alur 2 (TIDAK tampil di Mode Normal) */}
+          {isSelectionMode && (
+            <div className="rounded-3xl bg-gradient-to-r from-[#022467] via-[#0046de] to-[#005da7] text-white p-5 sm:p-6 shadow-xl shadow-blue-900/15 border border-white/15 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex items-start gap-3.5">
+                <div className="w-11 h-11 rounded-2xl bg-[#00B8FB]/20 border border-[#00B8FB]/40 flex items-center justify-center flex-shrink-0 text-[#00B8FB]">
+                  <span className="material-symbols-outlined text-2xl">
+                    {isCreateWithTemplate ? 'event_upcoming' : 'add_link'}
+                  </span>
+                </div>
+                <div className="space-y-1">
+                  <span className="inline-block text-[10px] font-extrabold uppercase tracking-widest px-2.5 py-0.5 rounded-full bg-white/15 text-[#00B8FB]">
+                    {isCreateWithTemplate
+                      ? 'Penjadwalan Konten Baru + Template Canva'
+                      : 'Tautkan Template ke Agenda Terjadwal'}
+                  </span>
+                  <h2 className="text-sm sm:text-base font-extrabold leading-snug">
+                    {isCreateWithTemplate
+                      ? `Memilih template untuk jadwal baru: ${linkContext.title || 'Konten Baru'} — ${bannerScheduleTime}`
+                      : `Menautkan template untuk jadwal: ${linkContext.title || 'Agenda Konten'} — ${bannerScheduleTime}`}
+                  </h2>
+                  <p className="text-xs text-blue-100/90">
+                    Platform: <strong>{linkContext.platform || 'Instagram'}</strong> • Klik tombol{' '}
+                    <strong>"Tambahkan ke Jadwal"</strong> pada kartu template pilihan Anda.
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleCancelSelection}
+                disabled={savingTemplateId !== null}
+                className="px-4 py-2.5 bg-white/15 hover:bg-white/25 text-white border border-white/25 rounded-xl text-xs font-extrabold transition-all flex items-center justify-center gap-1.5 cursor-pointer self-end sm:self-center flex-shrink-0 disabled:opacity-50"
+              >
+                <span className="material-symbols-outlined text-base">close</span>
+                <span>Batal</span>
+              </button>
+            </div>
+          )}
+
+          {actionError && (
+            <div className="p-4 bg-red-50 border border-red-200 rounded-2xl text-red-700 text-xs font-bold flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="material-symbols-outlined text-base text-red-600">error</span>
+                <span>{actionError}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActionError('')}
+                className="p-1 hover:bg-red-100 rounded-lg cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-sm">close</span>
+              </button>
+            </div>
+          )}
+
           {/* Top Search & Title Header */}
           <section className="flex flex-col md:flex-row md:items-end justify-between gap-6">
             <div>
@@ -146,7 +356,7 @@ export default function TemplatesPage() {
             </div>
           </section>
 
-          {/* 6 Filter Buttons (Solid Blue Active State) */}
+          {/* Filter Buttons (Solid Blue Active State) */}
           <div className="flex flex-wrap gap-2.5 items-center">
             {filterButtons.map((btn, index) => {
               const isActive = activeFilter === btn.key;
@@ -225,7 +435,7 @@ export default function TemplatesPage() {
             </div>
           )}
 
-          {/* Pinterest / Bento Grid Template Cards */}
+          {/* Grid Template Cards */}
           {!loading && !error && filteredTemplates.length > 0 && (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-3 gap-6 animate-in fade-in duration-200">
               {filteredTemplates.map((tpl) => {
@@ -233,6 +443,8 @@ export default function TemplatesPage() {
                 const isLockedForUser = Boolean(tpl.is_locked) || (isFreeTier && isPremium);
                 const formatLabel = tpl.format_ratio || tpl.format || '1:1';
                 const thumbnailSrc = tpl.thumbnail_url || tpl.image;
+                const isThisSaving = savingTemplateId === tpl.id;
+                const isAnySaving = savingTemplateId !== null;
 
                 let catBadgeStyle = 'bg-amber-50 text-amber-700 border-amber-200';
                 if (tpl.category === 'Edukasi') catBadgeStyle = 'bg-blue-50 text-blue-700 border-blue-200';
@@ -245,6 +457,8 @@ export default function TemplatesPage() {
                     className={`group cursor-pointer bg-white rounded-3xl overflow-hidden border shadow-xs hover:shadow-xl transition-all duration-300 flex flex-col justify-between ${
                       isLockedForUser
                         ? 'border-amber-300/60 ring-1 ring-amber-300/30'
+                        : isSelectionMode
+                        ? 'border-blue-200 hover:border-[#0046de]'
                         : 'border-slate-200 hover:border-primary/40'
                     }`}
                   >
@@ -278,7 +492,7 @@ export default function TemplatesPage() {
                         </div>
                       )}
 
-                      {/* Format Badge (1:1 / 9:16) */}
+                      {/* Format Badge (1:1 / 4:5 / 9:16) */}
                       <div className="absolute top-4 right-4 bg-white/90 backdrop-blur-md text-[10px] font-bold px-2.5 py-1 rounded-full uppercase tracking-wider text-slate-700 border border-slate-200/60 shadow-xs z-10">
                         {formatLabel}
                       </div>
@@ -293,6 +507,18 @@ export default function TemplatesPage() {
                             <span className="material-symbols-outlined text-base">lock</span>
                             Upgrade ke Pro / Plus
                           </button>
+                        ) : isSelectionMode ? (
+                          <button
+                            type="button"
+                            disabled={isAnySaving}
+                            onClick={(e) => handleSelectTemplateForSchedule(tpl, e)}
+                            className="px-5 py-2.5 bg-[#0046de] hover:bg-[#022467] text-white font-extrabold text-xs rounded-xl shadow-lg hover:scale-105 transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                          >
+                            <span className={`material-symbols-outlined text-base ${isThisSaving ? 'animate-spin' : ''}`}>
+                              {isThisSaving ? 'progress_activity' : 'add_task'}
+                            </span>
+                            {isThisSaving ? 'Menyimpan ke Jadwal...' : 'Tambahkan ke Jadwal'}
+                          </button>
                         ) : (
                           <button
                             type="button"
@@ -305,29 +531,65 @@ export default function TemplatesPage() {
                       </div>
                     </div>
 
-                    <div className="p-5 space-y-2">
-                      <div className="flex items-center justify-between text-[11px] font-bold">
-                        <span className={`px-2 py-0.5 rounded-md border text-[10px] uppercase tracking-wider ${catBadgeStyle}`}>
-                          {tpl.category || 'Promosi'}
-                        </span>
-                        <span className="text-slate-400 font-mono text-[10px]">
-                          {formatLabel}
-                        </span>
+                    <div className="p-5 flex-1 flex flex-col justify-between space-y-3">
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between text-[11px] font-bold">
+                          <span className={`px-2 py-0.5 rounded-md border text-[10px] uppercase tracking-wider ${catBadgeStyle}`}>
+                            {tpl.category || 'Promosi'}
+                          </span>
+                          <span className="text-slate-400 font-mono text-[10px]">
+                            {formatLabel}
+                          </span>
+                        </div>
+
+                        <h3 className="font-extrabold text-sm text-slate-800 group-hover:text-primary transition-colors flex items-center justify-between">
+                          <span className="truncate">{tpl.title}</span>
+                          {isLockedForUser && (
+                            <span className="material-symbols-outlined text-sm text-amber-500 flex-shrink-0 ml-1" title="Khusus Pro & Plus">
+                              lock
+                            </span>
+                          )}
+                        </h3>
+
+                        {tpl.description && (
+                          <p className="text-xs text-slate-500 line-clamp-2 leading-relaxed">
+                            {tpl.description}
+                          </p>
+                        )}
                       </div>
 
-                      <h3 className="font-extrabold text-sm text-slate-800 group-hover:text-primary transition-colors flex items-center justify-between">
-                        <span className="truncate">{tpl.title}</span>
-                        {isLockedForUser && (
-                          <span className="material-symbols-outlined text-sm text-amber-500 flex-shrink-0 ml-1" title="Khusus Pro & Plus">
-                            lock
-                          </span>
-                        )}
-                      </h3>
-
-                      {tpl.description && (
-                        <p className="text-xs text-slate-500 line-clamp-2 leading-relaxed">
-                          {tpl.description}
-                        </p>
+                      {/* Tombol Aksi Khusus Mode Pemilihan (Alur 1 & Alur 2) — Tersembunyi di Mode Normal */}
+                      {isSelectionMode && (
+                        <div className="pt-2 border-t border-slate-100">
+                          {isLockedForUser ? (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openUpgradeModal({
+                                  reason: 'premium_template',
+                                  templateTitle: tpl.title,
+                                });
+                              }}
+                              className="w-full py-2.5 bg-amber-500 hover:bg-amber-600 text-white font-extrabold text-xs rounded-xl transition-colors flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
+                            >
+                              <span className="material-symbols-outlined text-sm">lock</span>
+                              <span>Upgrade ke Pro / Plus</span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={isAnySaving}
+                              onClick={(e) => handleSelectTemplateForSchedule(tpl, e)}
+                              className="w-full py-2.5 bg-[#0046de] hover:bg-[#022467] text-white font-extrabold text-xs rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-sm shadow-blue-600/20 disabled:opacity-60 disabled:cursor-not-allowed"
+                            >
+                              <span className={`material-symbols-outlined text-sm ${isThisSaving ? 'animate-spin' : ''}`}>
+                                {isThisSaving ? 'progress_activity' : 'event_available'}
+                              </span>
+                              <span>{isThisSaving ? 'Menyimpan Jadwal...' : 'Tambahkan ke Jadwal'}</span>
+                            </button>
+                          )}
+                        </div>
                       )}
                     </div>
                   </div>

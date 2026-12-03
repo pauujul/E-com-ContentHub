@@ -1,9 +1,14 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import Sidebar from '../components/Sidebar';
 import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { useUpgradeModal } from '../context/UpgradeModalContext';
+import {
+  TEMPLATE_LINK_MODES,
+  saveTemplateLinkContext,
+  getLocalTimezoneBadge,
+} from '../utils/templateLinkContext';
 
 export default function CalendarPage() {
   const { currentUser, isFreeTier, canAccessDragDrop } = useAuth();
@@ -22,8 +27,11 @@ export default function CalendarPage() {
   const [selectedEvent, setSelectedEvent] = useState(null);
   const [scheduleBanner, setScheduleBanner] = useState(() => searchParams.get('scheduled') === '1');
   const emailNotifStatus = searchParams.get('emailStatus');
+  const newPostId = searchParams.get('newPostId');
+  const attachedTemplateTitle = searchParams.get('templateTitle');
+  const tzLabel = getLocalTimezoneBadge();
 
-  const loadPosts = async () => {
+  const loadPosts = useCallback(async () => {
     setLoading(true);
     try {
       const res = await api.getPosts({ user_id: currentUser?.id });
@@ -35,11 +43,34 @@ export default function CalendarPage() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [currentUser?.id]);
 
   useEffect(() => {
     loadPosts();
-  }, [currentUser]);
+  }, [loadPosts]);
+
+  useEffect(() => {
+    const handleRefresh = () => loadPosts();
+    window.addEventListener('contenthub:schedule-updated', handleRefresh);
+    return () => window.removeEventListener('contenthub:schedule-updated', handleRefresh);
+  }, [loadPosts]);
+
+  const handleAttachTemplateFromModal = (ev) => {
+    if (!ev?.id) return;
+    const contextPayload = {
+      mode: TEMPLATE_LINK_MODES.ATTACH_EXISTING,
+      scheduleId: ev.id,
+      title: ev.judul,
+      platform: ev.platform,
+      scheduledAt: ev.scheduled_at,
+      returnTo: `/calendar/agenda/${ev.id}`,
+    };
+    saveTemplateLinkContext(contextPayload);
+    setSelectedEvent(null);
+    navigate(`/templates?mode=attach-existing&scheduleId=${ev.id}`, {
+      state: { templateLinkContext: contextPayload },
+    });
+  };
 
   // Kalender Helpers
   const year = currentDate.getFullYear();
@@ -264,11 +295,13 @@ export default function CalendarPage() {
           </div>
 
           {scheduleBanner && (
-            <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-2xl flex items-center justify-between gap-3 text-emerald-900 shadow-xs">
+            <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-emerald-900 shadow-xs">
               <div className="flex items-center gap-3">
                 <span className="material-symbols-outlined text-emerald-600 text-2xl">mark_email_read</span>
                 <div className="text-xs">
-                  <p className="font-extrabold">Jadwal Konten Berhasil Disimpan!</p>
+                  <p className="font-extrabold">
+                    Jadwal Konten Berhasil Disimpan{attachedTemplateTitle ? ` dengan Template "${attachedTemplateTitle}"` : ''}!
+                  </p>
                   <p className="text-emerald-700 mt-0.5">
                     {emailNotifStatus === 'sent'
                       ? `Email konfirmasi telah dikirim ke ${currentUser?.email || 'email Anda'}, dan pengingat otomatis akan dikirim menjelang serta saat waktu tayang.`
@@ -278,14 +311,24 @@ export default function CalendarPage() {
                   </p>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => setScheduleBanner(false)}
-                className="p-1 text-emerald-600 hover:bg-emerald-100 rounded-lg transition-colors"
-                aria-label="Tutup pemberitahuan"
-              >
-                <span className="material-symbols-outlined text-base">close</span>
-              </button>
+              <div className="flex items-center gap-2 self-end sm:self-center">
+                {newPostId && (
+                  <Link
+                    to={`/calendar/agenda/${newPostId}`}
+                    className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-[11px] font-bold transition-colors whitespace-nowrap"
+                  >
+                    Lihat Detail Agenda
+                  </Link>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setScheduleBanner(false)}
+                  className="p-1 text-emerald-600 hover:bg-emerald-100 rounded-lg transition-colors cursor-pointer"
+                  aria-label="Tutup pemberitahuan"
+                >
+                  <span className="material-symbols-outlined text-base">close</span>
+                </button>
+              </div>
             </div>
           )}
 
@@ -377,68 +420,106 @@ export default function CalendarPage() {
           </div>
 
           {/* Quick Event Detail Modal */}
-          {selectedEvent && (
-            <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4">
-              <div className="bg-white rounded-3xl max-w-lg w-full p-6 space-y-5 shadow-2xl border border-slate-200 animate-in zoom-in-95 duration-200">
-                <div className="flex justify-between items-start">
-                  <div>
-                    <span className="text-[10px] font-extrabold uppercase px-2.5 py-0.5 rounded bg-primary/10 text-primary">
-                      {selectedEvent.platform} • {selectedEvent.category || 'Konten UMKM'}
-                    </span>
-                    <h3 className="text-lg font-extrabold text-slate-900 mt-2 leading-tight">
-                      {selectedEvent.judul}
-                    </h3>
+          {selectedEvent && (() => {
+            const evCanvaUrl = selectedEvent.canva_url || selectedEvent.template_url || '';
+            const evHasTemplate = Boolean(evCanvaUrl || selectedEvent.template_id);
+            const evTplLabel = selectedEvent.template_title || selectedEvent.template_name || '';
+
+            return (
+              <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4">
+                <div className="bg-white rounded-3xl max-w-lg w-full p-6 space-y-5 shadow-2xl border border-slate-200 animate-in zoom-in-95 duration-200">
+                  <div className="flex justify-between items-start">
+                    <div>
+                      <span className="text-[10px] font-extrabold uppercase px-2.5 py-0.5 rounded bg-primary/10 text-primary">
+                        {selectedEvent.platform} • {selectedEvent.category || 'Konten UMKM'}
+                      </span>
+                      <h3 className="text-lg font-extrabold text-slate-900 mt-2 leading-tight">
+                        {selectedEvent.judul}
+                      </h3>
+                    </div>
+                    <button
+                      onClick={() => setSelectedEvent(null)}
+                      className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-500 transition-colors cursor-pointer"
+                    >
+                      <span className="material-symbols-outlined text-lg">close</span>
+                    </button>
                   </div>
-                  <button
-                    onClick={() => setSelectedEvent(null)}
-                    className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-500 transition-colors"
-                  >
-                    <span className="material-symbols-outlined text-lg">close</span>
-                  </button>
-                </div>
 
-                <div className="p-3.5 bg-slate-50 rounded-2xl border border-slate-200 text-xs text-slate-600 space-y-1.5">
-                  <p>
-                    <strong>Waktu Tayang:</strong>{' '}
-                    {new Date(selectedEvent.scheduled_at).toLocaleString('id-ID', { dateStyle: 'full', timeStyle: 'short' })} WIB
-                  </p>
-                  <p>
-                    <strong>Tahapan Planner:</strong> <span className="font-bold uppercase text-primary">{selectedEvent.stage}</span> (Status: {selectedEvent.status})
-                  </p>
-                </div>
-
-                {selectedEvent.caption && (
-                  <div className="space-y-1">
-                    <label className="text-[11px] font-bold uppercase text-slate-400">Caption / Copywriting:</label>
-                    <p className="text-xs text-slate-700 bg-slate-50 p-3 rounded-xl border border-slate-200 leading-relaxed max-h-36 overflow-y-auto">
-                      {selectedEvent.caption}
+                  <div className="p-3.5 bg-slate-50 rounded-2xl border border-slate-200 text-xs text-slate-600 space-y-1.5">
+                    <p>
+                      <strong>Waktu Tayang:</strong>{' '}
+                      {new Date(selectedEvent.scheduled_at).toLocaleString('id-ID', { dateStyle: 'full', timeStyle: 'short' })} {tzLabel}
+                    </p>
+                    <p>
+                      <strong>Tahapan Planner:</strong> <span className="font-bold uppercase text-primary">{selectedEvent.stage}</span> (Status: {selectedEvent.status})
+                    </p>
+                    <p>
+                      <strong>Template Canva:</strong>{' '}
+                      {evHasTemplate ? (
+                        <span className="font-bold text-cyan-800">{evTplLabel || 'Sudah Tertaut'}</span>
+                      ) : (
+                        <span className="text-slate-400">Belum ada template tertaut</span>
+                      )}
                     </p>
                   </div>
-                )}
 
-                <div className="pt-2 flex justify-between items-center border-t border-slate-100">
-                  <Link
-                    to="/calendar/agenda"
-                    className="text-xs font-bold text-primary hover:underline flex items-center gap-1"
-                  >
-                    <span>Buka Semua Agenda</span>
-                    <span className="material-symbols-outlined text-sm">arrow_forward</span>
-                  </Link>
+                  {selectedEvent.caption && (
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-bold uppercase text-slate-400">Caption / Copywriting:</label>
+                      <p className="text-xs text-slate-700 bg-slate-50 p-3 rounded-xl border border-slate-200 leading-relaxed max-h-36 overflow-y-auto">
+                        {selectedEvent.caption}
+                      </p>
+                    </div>
+                  )}
 
-                  <button
-                    onClick={() => {
-                      const id = selectedEvent.id;
-                      setSelectedEvent(null);
-                      navigate(`/calendar/edit-schedule?id=${id}`);
-                    }}
-                    className="px-4 py-2 bg-gradient-primary text-white text-xs font-bold rounded-xl shadow-xs hover:scale-[1.02] active:scale-95 transition-all"
-                  >
-                    Edit Jadwal Ini
-                  </button>
+                  <div className="pt-3 flex flex-wrap justify-between items-center gap-2 border-t border-slate-100">
+                    <Link
+                      to={`/calendar/agenda/${selectedEvent.id}`}
+                      onClick={() => setSelectedEvent(null)}
+                      className="text-xs font-bold text-primary hover:underline flex items-center gap-1"
+                    >
+                      <span>Buka Detail Agenda</span>
+                      <span className="material-symbols-outlined text-sm">arrow_forward</span>
+                    </Link>
+
+                    <div className="flex items-center gap-2">
+                      {evHasTemplate && evCanvaUrl ? (
+                        <a
+                          href={evCanvaUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="px-3.5 py-2 bg-cyan-50 hover:bg-cyan-100 text-cyan-800 border border-cyan-200 text-xs font-extrabold rounded-xl transition-colors flex items-center gap-1"
+                        >
+                          <span className="material-symbols-outlined text-sm">open_in_new</span>
+                          Buka di Canva
+                        </a>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => handleAttachTemplateFromModal(selectedEvent)}
+                          className="px-3.5 py-2 bg-cyan-50 hover:bg-cyan-100 text-cyan-800 border border-cyan-200 text-xs font-extrabold rounded-xl transition-colors flex items-center gap-1 cursor-pointer"
+                        >
+                          <span className="material-symbols-outlined text-sm">add_photo_alternate</span>
+                          Tambahkan Template
+                        </button>
+                      )}
+
+                      <button
+                        onClick={() => {
+                          const id = selectedEvent.id;
+                          setSelectedEvent(null);
+                          navigate(`/calendar/edit-schedule?id=${id}`);
+                        }}
+                        className="px-4 py-2 bg-gradient-primary text-white text-xs font-bold rounded-xl shadow-xs hover:scale-[1.02] active:scale-95 transition-all cursor-pointer"
+                      >
+                        Edit Jadwal Ini
+                      </button>
+                    </div>
+                  </div>
                 </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
         </div>
       </main>

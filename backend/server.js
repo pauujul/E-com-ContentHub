@@ -2721,6 +2721,105 @@ function initNotificationScheduler() {
 // SINKRONISASI API PENUH KE DATABASE POSTGRESQL/NEON
 // ==========================================
 
+// Helper normalisasi field relasi template pada response content_posts & schedules
+function formatPostWithTemplateAliases(post) {
+  if (!post) return post;
+  const tplTitle = post.template_title || post.template_name || null;
+  const tplUrl = post.canva_url || post.template_url || null;
+  return {
+    ...post,
+    template_id: post.template_id ?? null,
+    template_title: tplTitle,
+    template_name: tplTitle,
+    canva_url: tplUrl,
+    template_url: tplUrl,
+  };
+}
+
+// Helper resolusi & proteksi tier saat menautkan template Canva ke jadwal (Alur 1 & Alur 2)
+async function resolveTemplateAttachment({
+  template_id = null,
+  template_title = null,
+  template_name = null,
+  canva_url = null,
+  template_url = null,
+  thumbnail_url = null,
+  userId = 1,
+}) {
+  const parsedTplId = template_id !== null && template_id !== undefined && template_id !== ''
+    ? parseInt(template_id, 10)
+    : null;
+  const rawCanvaUrl = canva_url || template_url || null;
+  const rawTitle = template_title || template_name || null;
+
+  if (!parsedTplId && !rawCanvaUrl) {
+    return {
+      hasTemplate: false,
+      template_id: null,
+      template_title: null,
+      canva_url: null,
+      thumbnail_url: thumbnail_url || null,
+    };
+  }
+
+  let resolvedTplId = !isNaN(parsedTplId) ? parsedTplId : null;
+  let resolvedTitle = rawTitle ? String(rawTitle).trim() : null;
+  let resolvedCanvaUrl = rawCanvaUrl ? String(rawCanvaUrl).trim() : null;
+  let resolvedThumb = thumbnail_url || null;
+
+  if (resolvedTplId) {
+    if (db.isPostgres && db.isPostgres()) {
+      const tplRes = await db.query(
+        'SELECT id, title, access_tier, is_premium, thumbnail_url, canva_url, canva_link FROM content_templates WHERE id = $1 LIMIT 1',
+        [resolvedTplId]
+      );
+      if (tplRes.rows.length === 0) {
+        const err = new Error('Template Canva tidak ditemukan di database.');
+        err.statusCode = 404;
+        throw err;
+      }
+      const tmpl = tplRes.rows[0];
+      const isPremium = (tmpl.access_tier || '').toLowerCase() === 'premium' || Boolean(tmpl.is_premium);
+      if (isPremium) {
+        const userTier = await getUserSubscriptionTier(userId);
+        if (userTier === 'free') {
+          const err = new Error('Template ini khusus Paket Pro & Plus. Silakan upgrade untuk menautkannya ke jadwal.');
+          err.statusCode = 403;
+          err.code = 'FEATURE_LOCKED_PREMIUM_TEMPLATE';
+          throw err;
+        }
+      }
+      resolvedTitle = tmpl.title || resolvedTitle;
+      resolvedCanvaUrl = tmpl.canva_url || tmpl.canva_link || resolvedCanvaUrl;
+      if (!resolvedThumb) resolvedThumb = tmpl.thumbnail_url || null;
+    } else {
+      const store = db.getStore ? db.getStore() : null;
+      const tmpl = store?.content_templates?.find((t) => Number(t.id) === resolvedTplId);
+      if (tmpl) {
+        resolvedTitle = tmpl.title || resolvedTitle;
+        resolvedCanvaUrl = tmpl.canva_url || tmpl.canva_link || resolvedCanvaUrl;
+        if (!resolvedThumb) resolvedThumb = tmpl.thumbnail_url || null;
+      }
+    }
+  } else if (resolvedCanvaUrl) {
+    const canvaCheck = validateCanvaUrl(resolvedCanvaUrl);
+    if (!canvaCheck.valid) {
+      const err = new Error(canvaCheck.message);
+      err.statusCode = 400;
+      throw err;
+    }
+    resolvedCanvaUrl = canvaCheck.cleanUrl;
+  }
+
+  return {
+    hasTemplate: Boolean(resolvedTplId || resolvedCanvaUrl),
+    template_id: resolvedTplId,
+    template_title: resolvedTitle,
+    canva_url: resolvedCanvaUrl,
+    thumbnail_url: resolvedThumb,
+  };
+}
+
 // GET /api/posts (Mendukung join users agar admin dapat memantau jadwal konten seluruh pengguna)
 app.get('/api/posts', async (req, res) => {
   try {
@@ -2730,13 +2829,13 @@ app.get('/api/posts', async (req, res) => {
     if (store) {
       let posts = [...store.content_posts].map((p) => {
         const u = store.users?.find((usr) => usr.id === p.user_id);
-        return {
+        return formatPostWithTemplateAliases({
           ...p,
           user_name: u ? u.name : 'Pengguna ContentHub',
           user_email: u ? u.email : '',
           user_business_name: u ? u.business_name : 'UMKM Mitra',
           user_avatar: u ? u.avatar_url : null,
-        };
+        });
       });
       if (user_id) posts = posts.filter((p) => p.user_id === parseInt(user_id, 10));
       if (stage) posts = posts.filter((p) => p.stage === stage);
@@ -2774,7 +2873,8 @@ app.get('/api/posts', async (req, res) => {
     query += ` ORDER BY cp.scheduled_at ASC, cp.order_position ASC;`;
 
     const result = await db.query(query, params);
-    res.json({ success: true, count: result.rows.length, data: result.rows });
+    const formattedRows = result.rows.map(formatPostWithTemplateAliases);
+    res.json({ success: true, count: formattedRows.length, data: formattedRows });
   } catch (error) {
     res.status(500).json({ success: false, message: 'Gagal memuat jadwal konten', error: error.message });
   }
@@ -2789,18 +2889,18 @@ app.get('/api/posts/:id', async (req, res) => {
     if (store) {
       const post = store.content_posts.find((p) => p.id === parseInt(id, 10));
       if (!post) return res.status(404).json({ success: false, message: 'Konten tidak ditemukan' });
-      return res.json({ success: true, data: post });
+      return res.json({ success: true, data: formatPostWithTemplateAliases(post) });
     }
 
     const result = await db.query('SELECT * FROM content_posts WHERE id = $1', [id]);
     if (result.rows.length === 0) return res.status(404).json({ success: false, message: 'Konten tidak ditemukan' });
-    res.json({ success: true, data: result.rows[0] });
+    res.json({ success: true, data: formatPostWithTemplateAliases(result.rows[0]) });
   } catch (error) {
     res.status(500).json({ success: false, message: 'Gagal mengambil detail jadwal', error: error.message });
   }
 });
 
-// POST /api/posts (Buat Jadwal / Ide Baru)
+// POST /api/posts (Buat Jadwal / Ide Baru — mendukung tanpa template maupun sekaligus dengan template)
 app.post('/api/posts', async (req, res) => {
   try {
     const {
@@ -2816,14 +2916,20 @@ app.post('/api/posts', async (req, res) => {
       order_position = 0,
       thumbnail_url = null,
       media_url = null,
+      template_id = null,
+      template_title = null,
+      template_name = null,
+      canva_url = null,
+      template_url = null,
     } = req.body;
 
-    if (!judul) {
+    if (!judul || !String(judul).trim()) {
       return res.status(400).json({ success: false, message: 'Judul postingan wajib diisi.' });
     }
 
     // Resolusi user_id yang valid untuk mencegah error foreign key
-    let resolvedUserId = parseInt(user_id, 10);
+    const reqActor = extractUserFromRequest(req);
+    let resolvedUserId = parseInt(user_id || reqActor.userId, 10);
     if (!resolvedUserId || isNaN(resolvedUserId)) {
       resolvedUserId = 1;
     }
@@ -2854,15 +2960,26 @@ app.post('/api/posts', async (req, res) => {
       }
     }
 
+    // Resolusi opsional relasi template Canva (Alur 2: create-with-template)
+    const tplResolved = await resolveTemplateAttachment({
+      template_id,
+      template_title,
+      template_name,
+      canva_url,
+      template_url,
+      thumbnail_url,
+      userId: reqActor.userId || resolvedUserId,
+    });
+
     const normalizedScheduledAt = new Date(scheduled_at).toISOString();
     const store = db.getStore ? db.getStore() : null;
     if (store) {
       const newId = store.content_posts.length ? Math.max(...store.content_posts.map((p) => p.id)) + 1 : 1;
-      const newPost = {
+      const newPost = formatPostWithTemplateAliases({
         id: newId,
         user_id: resolvedUserId,
-        judul: judul.trim(),
-        caption: caption.trim(),
+        judul: String(judul).trim(),
+        caption: String(caption || '').trim(),
         platform,
         category,
         color_label,
@@ -2870,14 +2987,17 @@ app.post('/api/posts', async (req, res) => {
         status,
         stage,
         order_position: parseInt(order_position, 10) || 0,
-        thumbnail_url,
+        thumbnail_url: tplResolved.thumbnail_url,
         media_url,
+        template_id: tplResolved.template_id,
+        template_title: tplResolved.template_title,
+        canva_url: tplResolved.canva_url,
         reminder_sent: false,
         notification_sent: false,
         pre_reminder_sent: false,
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
-      };
+      });
       store.content_posts.push(newPost);
       db.saveStore();
 
@@ -2893,21 +3013,23 @@ app.post('/api/posts', async (req, res) => {
 
       return res.status(201).json({
         success: true,
-        message: 'Postingan baru berhasil dijadwalkan.',
+        message: tplResolved.hasTemplate
+          ? 'Postingan baru dan tautan template Canva berhasil dijadwalkan.'
+          : 'Postingan baru berhasil dijadwalkan.',
         data: newPost,
         email_notification: emailNotification,
       });
     }
 
     const insertQuery = `
-      INSERT INTO content_posts (user_id, judul, caption, platform, category, color_label, scheduled_at, status, stage, order_position, thumbnail_url, media_url, notification_sent, pre_reminder_sent, created_at, updated_at)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, FALSE, FALSE, NOW(), NOW())
+      INSERT INTO content_posts (user_id, judul, caption, platform, category, color_label, scheduled_at, status, stage, order_position, thumbnail_url, media_url, template_id, template_title, canva_url, notification_sent, pre_reminder_sent, created_at, updated_at)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, FALSE, FALSE, NOW(), NOW())
       RETURNING *;
     `;
     const result = await db.query(insertQuery, [
       resolvedUserId,
-      judul.trim(),
-      caption.trim(),
+      String(judul).trim(),
+      String(caption || '').trim(),
       platform,
       category,
       color_label,
@@ -2915,11 +3037,14 @@ app.post('/api/posts', async (req, res) => {
       status,
       stage,
       order_position,
-      thumbnail_url,
+      tplResolved.thumbnail_url,
       media_url,
+      tplResolved.template_id,
+      tplResolved.template_title,
+      tplResolved.canva_url,
     ]);
 
-    const createdPost = result.rows[0];
+    const createdPost = formatPostWithTemplateAliases(result.rows[0]);
     const emailNotification = await sendScheduleConfirmationEmail({
       userId: createdPost.user_id,
       title: createdPost.judul,
@@ -2932,13 +3057,21 @@ app.post('/api/posts', async (req, res) => {
 
     res.status(201).json({
       success: true,
-      message: 'Postingan baru berhasil dijadwalkan.',
+      message: tplResolved.hasTemplate
+        ? 'Postingan baru dan tautan template Canva berhasil dijadwalkan.'
+        : 'Postingan baru berhasil dijadwalkan.',
       data: createdPost,
       email_notification: emailNotification,
     });
   } catch (error) {
     console.error('Create post error:', error);
-    res.status(500).json({ success: false, message: 'Gagal membuat jadwal konten.', error: error.message });
+    const statusCode = error.statusCode || 500;
+    res.status(statusCode).json({
+      success: false,
+      code: error.code || undefined,
+      message: error.statusCode ? error.message : 'Gagal membuat jadwal konten.',
+      error: error.message,
+    });
   }
 });
 
@@ -2946,7 +3079,31 @@ app.post('/api/posts', async (req, res) => {
 app.put('/api/posts/:id', async (req, res) => {
   try {
     const { id } = req.params;
-    const { judul, caption, platform, category, color_label, scheduled_at, status, stage, thumbnail_url, media_url } = req.body;
+    const {
+      judul,
+      caption,
+      platform,
+      category,
+      color_label,
+      scheduled_at,
+      status,
+      stage,
+      thumbnail_url,
+      media_url,
+      template_id,
+      template_title,
+      template_name,
+      canva_url,
+      template_url,
+    } = req.body;
+
+    const reqActor = extractUserFromRequest(req);
+    const hasTemplatePatch =
+      template_id !== undefined ||
+      template_title !== undefined ||
+      template_name !== undefined ||
+      canva_url !== undefined ||
+      template_url !== undefined;
 
     const store = db.getStore ? db.getStore() : null;
     if (store) {
@@ -2954,6 +3111,18 @@ app.put('/api/posts/:id', async (req, res) => {
       if (pIndex === -1) return res.status(404).json({ success: false, message: 'Jadwal tidak ditemukan' });
 
       const prev = store.content_posts[pIndex];
+      const tplResolved = hasTemplatePatch
+        ? await resolveTemplateAttachment({
+            template_id,
+            template_title,
+            template_name,
+            canva_url,
+            template_url,
+            thumbnail_url,
+            userId: reqActor.userId || prev.user_id,
+          })
+        : null;
+
       const nextScheduledIso = scheduled_at ? new Date(scheduled_at).toISOString() : prev.scheduled_at;
       const timeChanged = Boolean(scheduled_at && new Date(prev.scheduled_at).getTime() !== new Date(nextScheduledIso).getTime());
       const becameScheduled = (status === 'Scheduled' && prev.status !== 'Scheduled') || (stage === 'scheduled' && prev.stage !== 'scheduled');
@@ -2968,6 +3137,14 @@ app.put('/api/posts/:id', async (req, res) => {
       if (stage) prev.stage = stage;
       if (thumbnail_url !== undefined) prev.thumbnail_url = thumbnail_url;
       if (media_url !== undefined) prev.media_url = media_url;
+      if (tplResolved) {
+        prev.template_id = tplResolved.template_id;
+        prev.template_title = tplResolved.template_title;
+        prev.canva_url = tplResolved.canva_url;
+        if (tplResolved.thumbnail_url && !prev.thumbnail_url) {
+          prev.thumbnail_url = tplResolved.thumbnail_url;
+        }
+      }
       if (timeChanged) {
         prev.notification_sent = false;
         prev.pre_reminder_sent = false;
@@ -2992,7 +3169,7 @@ app.put('/api/posts/:id', async (req, res) => {
       return res.json({
         success: true,
         message: 'Jadwal konten berhasil diperbarui.',
-        data: prev,
+        data: formatPostWithTemplateAliases(prev),
         email_notification: emailNotification,
       });
     }
@@ -3000,6 +3177,19 @@ app.put('/api/posts/:id', async (req, res) => {
     const existingRes = await db.query('SELECT * FROM content_posts WHERE id = $1', [id]);
     if (existingRes.rows.length === 0) return res.status(404).json({ success: false, message: 'Jadwal tidak ditemukan.' });
     const prevPost = existingRes.rows[0];
+
+    const tplResolved = hasTemplatePatch
+      ? await resolveTemplateAttachment({
+          template_id,
+          template_title,
+          template_name,
+          canva_url,
+          template_url,
+          thumbnail_url,
+          userId: reqActor.userId || prevPost.user_id,
+        })
+      : null;
+
     const nextScheduledIso = scheduled_at ? new Date(scheduled_at).toISOString() : null;
     const timeChanged = Boolean(
       nextScheduledIso && new Date(prevPost.scheduled_at).getTime() !== new Date(nextScheduledIso).getTime()
@@ -3018,10 +3208,13 @@ app.put('/api/posts/:id', async (req, res) => {
           stage = COALESCE($8, stage),
           thumbnail_url = COALESCE($9, thumbnail_url),
           media_url = COALESCE($10, media_url),
-          notification_sent = CASE WHEN $11::boolean THEN FALSE ELSE notification_sent END,
-          pre_reminder_sent = CASE WHEN $11::boolean THEN FALSE ELSE pre_reminder_sent END,
+          template_id = CASE WHEN $11::boolean THEN $12::integer ELSE template_id END,
+          template_title = CASE WHEN $11::boolean THEN $13::varchar ELSE template_title END,
+          canva_url = CASE WHEN $11::boolean THEN $14::text ELSE canva_url END,
+          notification_sent = CASE WHEN $15::boolean THEN FALSE ELSE notification_sent END,
+          pre_reminder_sent = CASE WHEN $15::boolean THEN FALSE ELSE pre_reminder_sent END,
           updated_at = NOW()
-      WHERE id = $12
+      WHERE id = $16
       RETURNING *;
     `;
     const result = await db.query(query, [
@@ -3033,13 +3226,17 @@ app.put('/api/posts/:id', async (req, res) => {
       nextScheduledIso,
       status,
       stage,
-      thumbnail_url,
-      media_url,
+      tplResolved?.thumbnail_url ?? thumbnail_url ?? null,
+      media_url ?? null,
+      Boolean(tplResolved),
+      tplResolved ? tplResolved.template_id : null,
+      tplResolved ? tplResolved.template_title : null,
+      tplResolved ? tplResolved.canva_url : null,
       timeChanged,
       id,
     ]);
 
-    const updatedPost = result.rows[0];
+    const updatedPost = formatPostWithTemplateAliases(result.rows[0]);
     let emailNotification = null;
     if (timeChanged || becameScheduled) {
       emailNotification = await sendScheduleConfirmationEmail({
@@ -3061,9 +3258,122 @@ app.put('/api/posts/:id', async (req, res) => {
       email_notification: emailNotification,
     });
   } catch (error) {
-    res.status(500).json({ success: false, message: 'Gagal memperbarui jadwal konten.', error: error.message });
+    const statusCode = error.statusCode || 500;
+    res.status(statusCode).json({
+      success: false,
+      code: error.code || undefined,
+      message: error.statusCode ? error.message : 'Gagal memperbarui jadwal konten.',
+      error: error.message,
+    });
   }
 });
+
+// PATCH /api/posts/:id/template & PATCH /api/posts/:id (Alur 1: Tautkan template Canva ke jadwal yang sudah ada tanpa ubah judul/platform/waktu)
+async function handleAttachPostTemplate(req, res) {
+  try {
+    const { id } = req.params;
+    const {
+      template_id = null,
+      template_title = null,
+      template_name = null,
+      canva_url = null,
+      template_url = null,
+      thumbnail_url = null,
+    } = req.body;
+
+    const reqActor = extractUserFromRequest(req);
+    const store = db.getStore ? db.getStore() : null;
+
+    if (store) {
+      const pIndex = store.content_posts.findIndex((p) => p.id === parseInt(id, 10));
+      if (pIndex === -1) return res.status(404).json({ success: false, message: 'Jadwal agenda tidak ditemukan.' });
+
+      const prev = store.content_posts[pIndex];
+      const tplResolved = await resolveTemplateAttachment({
+        template_id,
+        template_title,
+        template_name,
+        canva_url,
+        template_url,
+        thumbnail_url,
+        userId: reqActor.userId || prev.user_id,
+      });
+      if (!tplResolved.hasTemplate) {
+        return res.status(400).json({ success: false, message: 'Data template_id atau canva_url wajib disertakan.' });
+      }
+
+      prev.template_id = tplResolved.template_id;
+      prev.template_title = tplResolved.template_title;
+      prev.canva_url = tplResolved.canva_url;
+      if (tplResolved.thumbnail_url) {
+        prev.thumbnail_url = tplResolved.thumbnail_url;
+      }
+      prev.updated_at = new Date().toISOString();
+      db.saveStore();
+
+      return res.json({
+        success: true,
+        message: 'Template Canva berhasil ditautkan ke jadwal.',
+        data: formatPostWithTemplateAliases(prev),
+      });
+    }
+
+    const existingRes = await db.query('SELECT * FROM content_posts WHERE id = $1', [id]);
+    if (existingRes.rows.length === 0) {
+      return res.status(404).json({ success: false, message: 'Jadwal agenda tidak ditemukan.' });
+    }
+    const prevPost = existingRes.rows[0];
+
+    const tplResolved = await resolveTemplateAttachment({
+      template_id,
+      template_title,
+      template_name,
+      canva_url,
+      template_url,
+      thumbnail_url,
+      userId: reqActor.userId || prevPost.user_id,
+    });
+    if (!tplResolved.hasTemplate) {
+      return res.status(400).json({ success: false, message: 'Data template_id atau canva_url wajib disertakan.' });
+    }
+
+    const result = await db.query(
+      `UPDATE content_posts
+       SET template_id = $1,
+           template_title = $2,
+           canva_url = $3,
+           thumbnail_url = COALESCE($4, thumbnail_url),
+           updated_at = NOW()
+       WHERE id = $5
+       RETURNING *;`,
+      [
+        tplResolved.template_id,
+        tplResolved.template_title,
+        tplResolved.canva_url,
+        tplResolved.thumbnail_url,
+        id,
+      ]
+    );
+
+    res.json({
+      success: true,
+      message: 'Template Canva berhasil ditautkan ke jadwal.',
+      data: formatPostWithTemplateAliases(result.rows[0]),
+    });
+  } catch (error) {
+    console.error('Attach post template error:', error);
+    const statusCode = error.statusCode || 500;
+    res.status(statusCode).json({
+      success: false,
+      code: error.code || undefined,
+      message: error.statusCode ? error.message : 'Gagal menautkan template ke jadwal.',
+      error: error.message,
+    });
+  }
+}
+
+app.patch('/api/posts/:id/template', handleAttachPostTemplate);
+app.patch('/api/posts/:id', handleAttachPostTemplate);
 
 // PATCH /api/posts/:id/stage (UPDATE STAGE KANBAN DRAG & DROP - TERSIMPAN PERMANEN)
 app.patch('/api/posts/:id/stage', async (req, res) => {
@@ -3191,7 +3501,7 @@ app.get('/api/schedules', async (req, res) => {
 
     if (db.isPostgres && db.isPostgres()) {
       const result = await db.query(query, params);
-      return res.json({ success: true, count: result.rows.length, data: result.rows });
+      return res.json({ success: true, count: result.rows.length, data: result.rows.map(formatPostWithTemplateAliases) });
     }
 
     const store = db.getStore ? db.getStore() : null;
@@ -3199,7 +3509,7 @@ app.get('/api/schedules', async (req, res) => {
     if (user_id) {
       scheds = scheds.filter((s) => s.user_id === parseInt(user_id, 10));
     }
-    res.json({ success: true, count: scheds.length, data: scheds });
+    res.json({ success: true, count: scheds.length, data: scheds.map(formatPostWithTemplateAliases) });
   } catch (error) {
     res.status(500).json({ success: false, message: 'Gagal memuat jadwal', error: error.message });
   }
@@ -3212,12 +3522,12 @@ app.get('/api/schedules/:id', async (req, res) => {
     if (db.isPostgres && db.isPostgres()) {
       const result = await db.query('SELECT * FROM schedules WHERE id = $1', [id]);
       if (result.rows.length === 0) return res.status(404).json({ success: false, message: 'Jadwal tidak ditemukan' });
-      return res.json({ success: true, data: result.rows[0] });
+      return res.json({ success: true, data: formatPostWithTemplateAliases(result.rows[0]) });
     }
     const store = db.getStore ? db.getStore() : null;
     const item = (store?.schedules || []).find((s) => s.id === parseInt(id, 10));
     if (!item) return res.status(404).json({ success: false, message: 'Jadwal tidak ditemukan' });
-    res.json({ success: true, data: item });
+    res.json({ success: true, data: formatPostWithTemplateAliases(item) });
   } catch (error) {
     res.status(500).json({ success: false, message: 'Gagal mengambil detail jadwal', error: error.message });
   }
@@ -3236,13 +3546,20 @@ app.post('/api/schedules', async (req, res) => {
       end_time = null,
       kanban_column = 'backlog',
       color_label = 'bg-blue-50 text-blue-700 border-blue-200',
+      template_id = null,
+      template_title = null,
+      template_name = null,
+      canva_url = null,
+      template_url = null,
+      thumbnail_url = null,
     } = req.body;
 
     if (!title) {
       return res.status(400).json({ success: false, message: 'Judul agenda wajib diisi.' });
     }
 
-    const resolvedUserId = parseInt(user_id, 10) || 1;
+    const reqActor = extractUserFromRequest(req);
+    const resolvedUserId = parseInt(user_id || reqActor.userId, 10) || 1;
 
     // VALIDASI TIER: Jika Paket Free, batasi maksimal 3 agenda per minggu
     const tier = await getUserSubscriptionTier(resolvedUserId);
@@ -3259,13 +3576,23 @@ app.post('/api/schedules', async (req, res) => {
       }
     }
 
+    const tplResolved = await resolveTemplateAttachment({
+      template_id,
+      template_title,
+      template_name,
+      canva_url,
+      template_url,
+      thumbnail_url,
+      userId: reqActor.userId || resolvedUserId,
+    });
+
     const startIso = new Date(start_time).toISOString();
     const endIso = end_time ? new Date(end_time).toISOString() : null;
 
     if (db.isPostgres && db.isPostgres()) {
       const insertQuery = `
-        INSERT INTO schedules (user_id, title, description, platform, category, start_time, end_time, kanban_column, color_label, notification_sent, pre_reminder_sent, created_at, updated_at)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, FALSE, FALSE, NOW(), NOW())
+        INSERT INTO schedules (user_id, title, description, platform, category, start_time, end_time, kanban_column, color_label, template_id, template_title, canva_url, notification_sent, pre_reminder_sent, created_at, updated_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, FALSE, FALSE, NOW(), NOW())
         RETURNING *;
       `;
       const result = await db.query(insertQuery, [
@@ -3278,19 +3605,35 @@ app.post('/api/schedules', async (req, res) => {
         endIso,
         kanban_column,
         color_label,
+        tplResolved.template_id,
+        tplResolved.template_title,
+        tplResolved.canva_url,
       ]);
 
       // Mirror ke content_posts agar kalender dan drag-drop kanban tetap konsisten
       try {
         await db.query(`
-          INSERT INTO content_posts (user_id, judul, caption, platform, category, color_label, scheduled_at, status, stage, order_position, notification_sent, pre_reminder_sent, created_at, updated_at)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, 'Scheduled', $8, 0, FALSE, FALSE, NOW(), NOW())
-        `, [resolvedUserId, title.trim(), description.trim(), platform, category, color_label, startIso, kanban_column]);
+          INSERT INTO content_posts (user_id, judul, caption, platform, category, color_label, scheduled_at, status, stage, order_position, thumbnail_url, template_id, template_title, canva_url, notification_sent, pre_reminder_sent, created_at, updated_at)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, 'Scheduled', $8, 0, $9, $10, $11, $12, FALSE, FALSE, NOW(), NOW())
+        `, [
+          resolvedUserId,
+          title.trim(),
+          description.trim(),
+          platform,
+          category,
+          color_label,
+          startIso,
+          kanban_column,
+          tplResolved.thumbnail_url,
+          tplResolved.template_id,
+          tplResolved.template_title,
+          tplResolved.canva_url,
+        ]);
       } catch (e) {
         console.warn('Sync to content_posts warning:', e.message);
       }
 
-      const createdSched = result.rows[0];
+      const createdSched = formatPostWithTemplateAliases(result.rows[0]);
       const emailNotification = await sendScheduleConfirmationEmail({
         userId: createdSched.user_id,
         title: createdSched.title,
@@ -3314,7 +3657,7 @@ app.post('/api/schedules', async (req, res) => {
     if (store) {
       if (!store.schedules) store.schedules = [];
       const newId = store.schedules.length ? Math.max(...store.schedules.map((s) => s.id)) + 1 : 1;
-      const newSched = {
+      const newSched = formatPostWithTemplateAliases({
         id: newId,
         user_id: resolvedUserId,
         title: title.trim(),
@@ -3325,11 +3668,14 @@ app.post('/api/schedules', async (req, res) => {
         end_time: endIso,
         kanban_column,
         color_label,
+        template_id: tplResolved.template_id,
+        template_title: tplResolved.template_title,
+        canva_url: tplResolved.canva_url,
         notification_sent: false,
         pre_reminder_sent: false,
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
-      };
+      });
       store.schedules.push(newSched);
       db.saveStore();
 
@@ -3351,7 +3697,13 @@ app.post('/api/schedules', async (req, res) => {
       });
     }
   } catch (error) {
-    res.status(500).json({ success: false, message: 'Gagal membuat agenda jadwal', error: error.message });
+    const statusCode = error.statusCode || 500;
+    res.status(statusCode).json({
+      success: false,
+      code: error.code || undefined,
+      message: error.statusCode ? error.message : 'Gagal membuat agenda jadwal',
+      error: error.message,
+    });
   }
 });
 
@@ -3516,6 +3868,79 @@ app.patch('/api/schedules/:id', async (req, res) => {
     }
   } catch (error) {
     res.status(500).json({ success: false, message: 'Gagal memperbarui jadwal', error: error.message });
+  }
+});
+
+// PATCH /api/schedules/:id/template (Sinkron penautan template pada tabel schedules)
+app.patch('/api/schedules/:id/template', async (req, res) => {
+  try {
+    const { id } = req.params;
+    const {
+      template_id = null,
+      template_title = null,
+      template_name = null,
+      canva_url = null,
+      template_url = null,
+    } = req.body;
+    const reqActor = extractUserFromRequest(req);
+
+    if (db.isPostgres && db.isPostgres()) {
+      const existing = await db.query('SELECT * FROM schedules WHERE id = $1', [id]);
+      if (existing.rows.length === 0) return res.status(404).json({ success: false, message: 'Jadwal tidak ditemukan' });
+
+      const tplResolved = await resolveTemplateAttachment({
+        template_id,
+        template_title,
+        template_name,
+        canva_url,
+        template_url,
+        userId: reqActor.userId || existing.rows[0].user_id,
+      });
+      if (!tplResolved.hasTemplate) {
+        return res.status(400).json({ success: false, message: 'Data template_id atau canva_url wajib diisi.' });
+      }
+
+      const result = await db.query(
+        `UPDATE schedules
+         SET template_id = $1, template_title = $2, canva_url = $3, updated_at = NOW()
+         WHERE id = $4
+         RETURNING *;`,
+        [tplResolved.template_id, tplResolved.template_title, tplResolved.canva_url, id]
+      );
+      return res.json({ success: true, message: 'Template berhasil ditautkan ke jadwal.', data: formatPostWithTemplateAliases(result.rows[0]) });
+    }
+
+    const store = db.getStore ? db.getStore() : null;
+    if (store && store.schedules) {
+      const idx = store.schedules.findIndex((s) => s.id === parseInt(id, 10));
+      if (idx === -1) return res.status(404).json({ success: false, message: 'Jadwal tidak ditemukan' });
+      const tplResolved = await resolveTemplateAttachment({
+        template_id,
+        template_title,
+        template_name,
+        canva_url,
+        template_url,
+        userId: reqActor.userId || store.schedules[idx].user_id,
+      });
+      if (!tplResolved.hasTemplate) {
+        return res.status(400).json({ success: false, message: 'Data template_id atau canva_url wajib diisi.' });
+      }
+      store.schedules[idx].template_id = tplResolved.template_id;
+      store.schedules[idx].template_title = tplResolved.template_title;
+      store.schedules[idx].canva_url = tplResolved.canva_url;
+      store.schedules[idx].updated_at = new Date().toISOString();
+      db.saveStore();
+      return res.json({ success: true, message: 'Template berhasil ditautkan ke jadwal.', data: formatPostWithTemplateAliases(store.schedules[idx]) });
+    }
+    return res.status(404).json({ success: false, message: 'Jadwal tidak ditemukan' });
+  } catch (error) {
+    const statusCode = error.statusCode || 500;
+    res.status(statusCode).json({
+      success: false,
+      code: error.code || undefined,
+      message: error.statusCode ? error.message : 'Gagal menautkan template ke jadwal',
+      error: error.message,
+    });
   }
 });
 
