@@ -9,6 +9,8 @@ import {
   TEMPLATE_LINK_STORAGE_KEY,
   saveTemplateLinkContext,
   clearTemplateLinkContext,
+  getPendingTemplateForCalendar,
+  clearPendingTemplateForCalendar,
   getLocalTimezoneBadge,
 } from '../utils/templateLinkContext';
 
@@ -55,11 +57,12 @@ export default function AddTemplatePage() {
   const [scheduledTime, setScheduledTime] = useState(
     initialDraft?.time || (timeParam && timeParam.length >= 5 ? timeParam.slice(0, 5) : '19:00')
   );
-  const [postTitle, setPostTitle] = useState(initialDraft?.title || '');
+  const [postTitle, setPostTitle] = useState(initialDraft?.title || 'Agenda Konten Baru Canva');
   const [platform, setPlatform] = useState(initialDraft?.platform || 'Instagram');
   const [caption, setCaption] = useState(
     initialDraft?.caption ?? 'Draf konten terjadwal via ContentHub & Canva integration.'
   );
+  const [pendingTemplate, setPendingTemplate] = useState(() => getPendingTemplateForCalendar());
   const [saving, setSaving] = useState(false);
   const [validationError, setValidationError] = useState('');
 
@@ -72,7 +75,7 @@ export default function AddTemplatePage() {
     }
   }, [dateParam, timeParam, restoreDraftParam]);
 
-  const parsedTargetDate = new Date(`${scheduledDate}T${scheduledTime || '19:00'}:00`);
+  const parsedTargetDate = new Date(`${scheduledDate || getTodayLocalISO()}T${scheduledTime || '19:00'}:00`);
   const isValidDate = !isNaN(parsedTargetDate.getTime());
   const formattedDateTitle = isValidDate
     ? parsedTargetDate.toLocaleDateString('id-ID', {
@@ -102,7 +105,7 @@ export default function AddTemplatePage() {
     return true;
   };
 
-  // ALUR 1 (Awal): Simpan jadwal langsung tanpa template
+  // Simpan jadwal ke Kalender (jika ada pendingTemplate dari Template Library, ikut tersimpan otomatis)
   const handleSaveDraft = async () => {
     if (!validateScheduleForm()) return;
 
@@ -119,12 +122,14 @@ export default function AddTemplatePage() {
         scheduled_at: scheduledIsoString,
         status: 'Scheduled',
         stage: 'scheduled',
-        template_id: null,
-        template_title: null,
-        canva_url: null,
+        template_id: pendingTemplate?.template_id || null,
+        template_title: pendingTemplate?.template_title || null,
+        canva_url: pendingTemplate?.canva_url || null,
+        thumbnail_url: pendingTemplate?.thumbnail_url || null,
       });
 
       clearTemplateLinkContext();
+      clearPendingTemplateForCalendar();
       window.dispatchEvent(new CustomEvent('contenthub:schedule-updated'));
 
       const emailNotif = res?.email_notification;
@@ -137,9 +142,12 @@ export default function AddTemplatePage() {
       const targetMonth = parsedTargetDate.getMonth();
       const targetYear = parsedTargetDate.getFullYear();
       const createdId = res?.data?.id || '';
+      const tplQuery = pendingTemplate?.template_title
+        ? `&templateTitle=${encodeURIComponent(pendingTemplate.template_title)}`
+        : '';
 
       navigate(
-        `/calendar?month=${targetMonth}&year=${targetYear}&scheduled=1&newPostId=${createdId}&emailStatus=${encodeURIComponent(
+        `/calendar?month=${targetMonth}&year=${targetYear}&scheduled=1&newPostId=${createdId}${tplQuery}&emailStatus=${encodeURIComponent(
           emailStatus
         )}`
       );
@@ -159,26 +167,28 @@ export default function AddTemplatePage() {
     }
   };
 
-  // ALUR 2: Validasi form -> simpan draf ke context + sessionStorage -> navigasi ke Template Library
+  // Navigasi ke Template Library (mode 'create-with-template') sama seperti tombol Tambahkan Template di Detail Agenda
   const handleOpenTemplateForSchedule = () => {
-    if (!validateScheduleForm()) return;
+    const safeDate = scheduledDate || getTodayLocalISO();
+    const safeTime = scheduledTime || '19:00';
+    const safeDateObj = new Date(`${safeDate}T${safeTime}:00`);
+    const safeIso = !isNaN(safeDateObj.getTime()) ? safeDateObj.toISOString() : new Date().toISOString();
+    const safeTitle = postTitle.trim() || 'Agenda Konten Baru Canva';
 
     const draftContext = {
       mode: TEMPLATE_LINK_MODES.CREATE_WITH_TEMPLATE,
-      title: postTitle.trim(),
-      judul: postTitle.trim(),
-      platform,
+      title: safeTitle,
+      judul: safeTitle,
+      platform: platform || 'Instagram',
       caption: caption.trim(),
-      date: scheduledDate,
-      time: scheduledTime,
+      date: safeDate,
+      time: safeTime,
       displayDate: formattedDateTitle,
-      scheduledAt: parsedTargetDate.toISOString(),
+      scheduledAt: safeIso,
       category: 'Promosi UMKM',
       status: 'Scheduled',
       stage: 'scheduled',
-      returnTo: `/templates/add?date=${encodeURIComponent(scheduledDate)}&time=${encodeURIComponent(
-        scheduledTime
-      )}&restoreDraft=1`,
+      returnTo: `/templates/add?date=${encodeURIComponent(safeDate)}&time=${encodeURIComponent(safeTime)}&restoreDraft=1`,
     };
 
     saveTemplateLinkContext(draftContext);
@@ -223,6 +233,42 @@ export default function AddTemplatePage() {
                 Lengkapi detail jadwal konten Anda, lalu simpan langsung atau pilih template desain Canva untuk ditautkan.
               </p>
             </div>
+
+            {pendingTemplate && (
+              <div className="mb-5 p-3.5 rounded-2xl bg-cyan-50 border border-cyan-200 flex items-center justify-between gap-3 text-left">
+                <div className="flex items-center gap-3 min-w-0">
+                  {pendingTemplate.thumbnail_url ? (
+                    <img
+                      src={pendingTemplate.thumbnail_url}
+                      alt={pendingTemplate.template_title}
+                      className="w-11 h-11 rounded-xl object-cover border border-cyan-200 flex-shrink-0"
+                    />
+                  ) : (
+                    <div className="w-11 h-11 rounded-xl bg-cyan-100 text-cyan-800 flex items-center justify-center flex-shrink-0">
+                      <span className="material-symbols-outlined text-xl">palette</span>
+                    </div>
+                  )}
+                  <div className="min-w-0">
+                    <span className="text-[10px] font-extrabold uppercase tracking-wider text-cyan-700 block">
+                      Template Canva Terhubung
+                    </span>
+                    <p className="text-xs font-extrabold text-slate-900 truncate">
+                      {pendingTemplate.template_title}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    clearPendingTemplateForCalendar();
+                    setPendingTemplate(null);
+                  }}
+                  className="text-[11px] font-bold text-slate-500 hover:text-red-600 px-2 py-1 rounded-lg hover:bg-white transition-colors cursor-pointer flex-shrink-0"
+                >
+                  Lepas
+                </button>
+              </div>
+            )}
 
             {validationError && (
               <div className="mb-5 p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-bold flex items-center gap-2 text-left">

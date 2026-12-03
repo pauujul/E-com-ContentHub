@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams, useLocation } from 'react-router-dom';
 import Sidebar from '../components/Sidebar';
 import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
@@ -7,6 +7,8 @@ import { useUpgradeModal } from '../context/UpgradeModalContext';
 import {
   TEMPLATE_LINK_MODES,
   saveTemplateLinkContext,
+  getPendingTemplateForCalendar,
+  clearPendingTemplateForCalendar,
   getLocalTimezoneBadge,
 } from '../utils/templateLinkContext';
 
@@ -14,6 +16,7 @@ export default function CalendarPage() {
   const { currentUser, isFreeTier, canAccessDragDrop } = useAuth();
   const { openUpgradeModal } = useUpgradeModal();
   const navigate = useNavigate();
+  const location = useLocation();
   const [searchParams] = useSearchParams();
 
   // Dukungan parameter URL ?month=...&year=... agar saat redirect dari penjadwalan langsung membuka bulan target
@@ -26,10 +29,21 @@ export default function CalendarPage() {
   const [loading, setLoading] = useState(true);
   const [selectedEvent, setSelectedEvent] = useState(null);
   const [scheduleBanner, setScheduleBanner] = useState(() => searchParams.get('scheduled') === '1');
+  const [pendingTemplate, setPendingTemplate] = useState(
+    () => location.state?.pendingTemplate || getPendingTemplateForCalendar()
+  );
   const emailNotifStatus = searchParams.get('emailStatus');
   const newPostId = searchParams.get('newPostId');
   const attachedTemplateTitle = searchParams.get('templateTitle');
   const tzLabel = getLocalTimezoneBadge();
+
+  useEffect(() => {
+    if (location.state?.pendingTemplate) {
+      setPendingTemplate(location.state.pendingTemplate);
+    } else {
+      setPendingTemplate(getPendingTemplateForCalendar());
+    }
+  }, [location.key, location.state]);
 
   const loadPosts = useCallback(async () => {
     setLoading(true);
@@ -293,6 +307,48 @@ export default function CalendarPage() {
               </div>
             </div>
           </div>
+
+          {pendingTemplate && (
+            <div className="p-4 sm:p-5 rounded-3xl bg-gradient-to-r from-[#022467] via-[#0046de] to-[#005da7] text-white shadow-lg shadow-blue-900/15 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex items-center gap-3.5">
+                {pendingTemplate.thumbnail_url ? (
+                  <img
+                    src={pendingTemplate.thumbnail_url}
+                    alt={pendingTemplate.template_title}
+                    className="w-12 h-12 rounded-2xl object-cover border border-white/25 flex-shrink-0"
+                  />
+                ) : (
+                  <div className="w-12 h-12 rounded-2xl bg-[#00B8FB]/20 border border-[#00B8FB]/40 flex items-center justify-center flex-shrink-0 text-[#00B8FB]">
+                    <span className="material-symbols-outlined text-2xl">palette</span>
+                  </div>
+                )}
+                <div className="text-xs space-y-0.5">
+                  <span className="inline-block text-[10px] font-extrabold uppercase tracking-widest px-2 py-0.5 rounded-full bg-white/15 text-[#00B8FB]">
+                    Template Canva Dipilih dari Library
+                  </span>
+                  <p className="font-extrabold text-sm leading-snug">
+                    {pendingTemplate.template_title}
+                  </p>
+                  <p className="text-blue-100/90">
+                    Pilih tanggal dengan mengklik <strong>+ Jadwal</strong> pada kotak tanggal kalender atau tombol{' '}
+                    <strong>Jadwalkan Konten Baru</strong> di atas.
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  clearPendingTemplateForCalendar();
+                  setPendingTemplate(null);
+                }}
+                className="px-4 py-2 bg-white/15 hover:bg-white/25 text-white border border-white/25 rounded-xl text-xs font-extrabold transition-colors flex items-center gap-1.5 self-end sm:self-center cursor-pointer flex-shrink-0"
+              >
+                <span className="material-symbols-outlined text-sm">close</span>
+                <span>Batal</span>
+              </button>
+            </div>
+          )}
 
           {scheduleBanner && (
             <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-emerald-900 shadow-xs">

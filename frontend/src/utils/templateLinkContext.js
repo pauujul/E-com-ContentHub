@@ -1,9 +1,44 @@
 export const TEMPLATE_LINK_STORAGE_KEY = 'contenthub_template_link_context';
+export const PENDING_TEMPLATE_STORAGE_KEY = 'contenthub_pending_template_for_calendar';
 
 export const TEMPLATE_LINK_MODES = {
   ATTACH_EXISTING: 'attach-existing',
   CREATE_WITH_TEMPLATE: 'create-with-template',
 };
+
+export function savePendingTemplateForCalendar(tpl) {
+  try {
+    if (!tpl) return;
+    sessionStorage.setItem(
+      PENDING_TEMPLATE_STORAGE_KEY,
+      JSON.stringify({
+        template_id: tpl.id || tpl.template_id,
+        template_title: tpl.title || tpl.template_title,
+        canva_url: tpl.canva_url || tpl.canva_link || '',
+        thumbnail_url: tpl.thumbnail_url || tpl.image || null,
+        category: tpl.category || 'Promosi',
+        format_ratio: tpl.format_ratio || '1:1',
+      })
+    );
+  } catch (e) {
+    console.warn('Gagal menyimpan template terpilih:', e);
+  }
+}
+
+export function getPendingTemplateForCalendar() {
+  try {
+    const raw = sessionStorage.getItem(PENDING_TEMPLATE_STORAGE_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+export function clearPendingTemplateForCalendar() {
+  try {
+    sessionStorage.removeItem(PENDING_TEMPLATE_STORAGE_KEY);
+  } catch (e) {}
+}
 
 export function saveTemplateLinkContext(contextObj) {
   try {

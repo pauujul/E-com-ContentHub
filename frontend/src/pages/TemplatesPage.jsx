@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { useNavigate, useSearchParams, useLocation } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams, useLocation } from 'react-router-dom';
 import Navbar from '../components/Navbar';
 import Sidebar from '../components/Sidebar';
 import api from '../services/api';
@@ -9,6 +9,8 @@ import {
   TEMPLATE_LINK_MODES,
   readTemplateLinkContext,
   clearTemplateLinkContext,
+  savePendingTemplateForCalendar,
+  clearPendingTemplateForCalendar,
   formatScheduleBannerTime,
 } from '../utils/templateLinkContext';
 
@@ -27,7 +29,7 @@ export default function TemplatesPage() {
   const { isFreeTier, currentUser } = useAuth();
   const { openUpgradeModal } = useUpgradeModal();
 
-  // Mode resmi: 'attach-existing' (Alur 1) atau 'create-with-template' (Alur 2), selain itu null (Mode Normal)
+  // Mode pemilihan dari jadwal yang sudah ada (Alur 1) atau draf baru (Alur 2)
   const linkContext = useMemo(
     () => readTemplateLinkContext(searchParams, location.state),
     [searchParams, location.state]
@@ -84,8 +86,8 @@ export default function TemplatesPage() {
     navigate('/calendar');
   };
 
-  // Handler utama untuk Alur 1 & Alur 2 saat tombol "Tambahkan ke Jadwal" diklik
-  const handleSelectTemplateForSchedule = async (tpl, e) => {
+  // Tombol 1: "Tambahkan ke Jadwal" (berfungsi baik dari Detail Agenda, Form Jadwal, maupun Template Library langsung -> ke Calendar)
+  const handleAddToScheduleClick = async (tpl, e) => {
     if (e) e.stopPropagation();
     if (savingTemplateId !== null) return;
 
@@ -102,6 +104,22 @@ export default function TemplatesPage() {
     const canvaLink = tpl.canva_url || tpl.canva_link || '';
     const thumbUrl = tpl.thumbnail_url || tpl.image || null;
 
+    // Jika user masuk ke Template Library secara langsung (belum ada jadwal), arahkan ke Calendar dulu untuk atur tanggal & jam
+    if (!isSelectionMode) {
+      savePendingTemplateForCalendar(tpl);
+      navigate('/calendar?pickSchedule=1', {
+        state: {
+          pendingTemplate: {
+            template_id: tpl.id,
+            template_title: tpl.title,
+            canva_url: canvaLink,
+            thumbnail_url: thumbUrl,
+          },
+        },
+      });
+      return;
+    }
+
     setSavingTemplateId(tpl.id);
     setActionError('');
 
@@ -116,6 +134,7 @@ export default function TemplatesPage() {
         });
 
         clearTemplateLinkContext();
+        clearPendingTemplateForCalendar();
         window.dispatchEvent(new CustomEvent('contenthub:schedule-updated'));
 
         const toastMessage =
@@ -131,10 +150,12 @@ export default function TemplatesPage() {
 
       if (isCreateWithTemplate) {
         // ALUR 2: POST menyimpan jadwal baru + data template dalam 1 request bersih
-        const scheduledAtIso = linkContext.scheduledAt || new Date(`${linkContext.date}T${linkContext.time || '19:00'}:00`).toISOString();
+        const scheduledAtIso =
+          linkContext.scheduledAt ||
+          new Date(`${linkContext.date}T${linkContext.time || '19:00'}:00`).toISOString();
         const res = await api.createPost({
           user_id: currentUser?.id || 1,
-          judul: linkContext.title || linkContext.judul,
+          judul: linkContext.title || linkContext.judul || 'Agenda Konten Baru Canva',
           caption: linkContext.caption || '',
           platform: linkContext.platform || 'Instagram',
           category: linkContext.category || 'Promosi UMKM',
@@ -148,6 +169,7 @@ export default function TemplatesPage() {
         });
 
         clearTemplateLinkContext();
+        clearPendingTemplateForCalendar();
         window.dispatchEvent(new CustomEvent('contenthub:schedule-updated'));
 
         const targetDate = new Date(scheduledAtIso);
@@ -190,12 +212,9 @@ export default function TemplatesPage() {
     }
   };
 
-  // Handler Mode Normal (di luar 2 alur jadwal)
-  const handleTemplateClick = (tpl) => {
-    if (isSelectionMode) {
-      handleSelectTemplateForSchedule(tpl);
-      return;
-    }
+  // Tombol 2: "Buka Template di Canva"
+  const handleOpenCanvaClick = (tpl, e) => {
+    if (e) e.stopPropagation();
 
     const isPremium = (tpl.access_tier || tpl.tier || '').toLowerCase() === 'premium' || Boolean(tpl.is_premium);
     const isLocked = Boolean(tpl.is_locked) || (isFreeTier && isPremium);
@@ -216,7 +235,7 @@ export default function TemplatesPage() {
     }
   };
 
-  // Filter 6 Kategori & Format + Real-Time Search Term
+  // Filter Kategori & Format + Real-Time Search Term
   const filteredTemplates = templates.filter((t) => {
     const q = searchTerm.trim().toLowerCase();
     const matchesSearch =
@@ -263,8 +282,8 @@ export default function TemplatesPage() {
 
       <main className="ml-0 md:ml-64 flex-1 p-6 sm:p-8 pt-6 min-h-screen">
         <div className="max-w-7xl mx-auto space-y-8">
-          {/* Context Banner Khusus Alur 1 & Alur 2 (TIDAK tampil di Mode Normal) */}
-          {isSelectionMode && (
+          {/* Banner Header Atas (Konsisten seperti tampilan Gambar 1 di semua alur Template Library) */}
+          {isSelectionMode ? (
             <div className="rounded-3xl bg-gradient-to-r from-[#022467] via-[#0046de] to-[#005da7] text-white p-5 sm:p-6 shadow-xl shadow-blue-900/15 border border-white/15 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div className="flex items-start gap-3.5">
                 <div className="w-11 h-11 rounded-2xl bg-[#00B8FB]/20 border border-[#00B8FB]/40 flex items-center justify-center flex-shrink-0 text-[#00B8FB]">
@@ -284,8 +303,9 @@ export default function TemplatesPage() {
                       : `Menautkan template untuk jadwal: ${linkContext.title || 'Agenda Konten'} — ${bannerScheduleTime}`}
                   </h2>
                   <p className="text-xs text-blue-100/90">
-                    Platform: <strong>{linkContext.platform || 'Instagram'}</strong> • Klik tombol{' '}
-                    <strong>"Tambahkan ke Jadwal"</strong> pada kartu template pilihan Anda.
+                    Platform: <strong>{linkContext.platform || 'Instagram'}</strong> • Klik{' '}
+                    <strong>"Tambahkan ke Jadwal"</strong> untuk menautkan, atau{' '}
+                    <strong>"Buka Template di Canva"</strong> untuk pratinjau desain.
                   </p>
                 </div>
               </div>
@@ -299,6 +319,34 @@ export default function TemplatesPage() {
                 <span className="material-symbols-outlined text-base">close</span>
                 <span>Batal</span>
               </button>
+            </div>
+          ) : (
+            <div className="rounded-3xl bg-gradient-to-r from-[#022467] via-[#0046de] to-[#005da7] text-white p-5 sm:p-6 shadow-xl shadow-blue-900/15 border border-white/15 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex items-start gap-3.5">
+                <div className="w-11 h-11 rounded-2xl bg-[#00B8FB]/20 border border-[#00B8FB]/40 flex items-center justify-center flex-shrink-0 text-[#00B8FB]">
+                  <span className="material-symbols-outlined text-2xl">auto_awesome_motion</span>
+                </div>
+                <div className="space-y-1">
+                  <span className="inline-block text-[10px] font-extrabold uppercase tracking-widest px-2.5 py-0.5 rounded-full bg-white/15 text-[#00B8FB]">
+                    Canva Template &amp; Calendar Sync
+                  </span>
+                  <h2 className="text-sm sm:text-base font-extrabold leading-snug">
+                    Pilih Template Canva Siap Pakai &amp; Jadwalkan Langsung ke Kalender Konten Anda
+                  </h2>
+                  <p className="text-xs text-blue-100/90">
+                    Klik <strong>"Tambahkan ke Jadwal"</strong> untuk mengatur tanggal &amp; jam di Kalender, atau{' '}
+                    <strong>"Buka Template di Canva"</strong> untuk mengedit desain.
+                  </p>
+                </div>
+              </div>
+
+              <Link
+                to="/calendar"
+                className="px-4 py-2.5 bg-white/15 hover:bg-white/25 text-white border border-white/25 rounded-xl text-xs font-extrabold transition-all flex items-center justify-center gap-1.5 self-end sm:self-center flex-shrink-0"
+              >
+                <span className="material-symbols-outlined text-base">calendar_month</span>
+                <span>Buka Kalender</span>
+              </Link>
             </div>
           )}
 
@@ -435,9 +483,9 @@ export default function TemplatesPage() {
             </div>
           )}
 
-          {/* Grid Template Cards */}
+          {/* Grid Template Cards (Renovated Layout: Tanpa duplikat tombol, tepat 1 tombol Tambahkan ke Jadwal + 1 tombol Buka Template di Canva) */}
           {!loading && !error && filteredTemplates.length > 0 && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-3 gap-6 animate-in fade-in duration-200">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-3 gap-6">
               {filteredTemplates.map((tpl) => {
                 const isPremium = (tpl.access_tier || tpl.tier || '').toLowerCase() === 'premium' || Boolean(tpl.is_premium);
                 const isLockedForUser = Boolean(tpl.is_locked) || (isFreeTier && isPremium);
@@ -453,16 +501,18 @@ export default function TemplatesPage() {
                 return (
                   <div
                     key={tpl.id}
-                    onClick={() => handleTemplateClick(tpl)}
-                    className={`group cursor-pointer bg-white rounded-3xl overflow-hidden border shadow-xs hover:shadow-xl transition-all duration-300 flex flex-col justify-between ${
+                    className={`group bg-white rounded-3xl overflow-hidden border shadow-xs hover:shadow-xl transition-all duration-300 flex flex-col justify-between ${
                       isLockedForUser
                         ? 'border-amber-300/60 ring-1 ring-amber-300/30'
-                        : isSelectionMode
-                        ? 'border-blue-200 hover:border-[#0046de]'
-                        : 'border-slate-200 hover:border-primary/40'
+                        : 'border-slate-200 hover:border-[#0046de]/50'
                     }`}
                   >
-                    <div className="relative aspect-[4/5] overflow-hidden bg-slate-100">
+                    {/* Preview Gambar (klik gambar -> buka Canva / upgrade modal; tidak ada tombol duplikat di overlay) */}
+                    <div
+                      onClick={(e) => handleOpenCanvaClick(tpl, e)}
+                      className="relative aspect-[4/5] overflow-hidden bg-slate-100 cursor-pointer"
+                      title={isLockedForUser ? 'Upgrade untuk membuka template ini' : 'Klik untuk pratinjau di Canva'}
+                    >
                       <img
                         alt={tpl.title}
                         className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
@@ -496,39 +546,6 @@ export default function TemplatesPage() {
                       <div className="absolute top-4 right-4 bg-white/90 backdrop-blur-md text-[10px] font-bold px-2.5 py-1 rounded-full uppercase tracking-wider text-slate-700 border border-slate-200/60 shadow-xs z-10">
                         {formatLabel}
                       </div>
-
-                      {/* Hover Overlay Button */}
-                      <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center p-6 z-20">
-                        {isLockedForUser ? (
-                          <button
-                            type="button"
-                            className="px-5 py-2.5 bg-amber-500 text-white font-extrabold text-xs rounded-xl shadow-lg hover:scale-105 transition-transform flex items-center gap-1.5 cursor-pointer"
-                          >
-                            <span className="material-symbols-outlined text-base">lock</span>
-                            Upgrade ke Pro / Plus
-                          </button>
-                        ) : isSelectionMode ? (
-                          <button
-                            type="button"
-                            disabled={isAnySaving}
-                            onClick={(e) => handleSelectTemplateForSchedule(tpl, e)}
-                            className="px-5 py-2.5 bg-[#0046de] hover:bg-[#022467] text-white font-extrabold text-xs rounded-xl shadow-lg hover:scale-105 transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
-                          >
-                            <span className={`material-symbols-outlined text-base ${isThisSaving ? 'animate-spin' : ''}`}>
-                              {isThisSaving ? 'progress_activity' : 'add_task'}
-                            </span>
-                            {isThisSaving ? 'Menyimpan ke Jadwal...' : 'Tambahkan ke Jadwal'}
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            className="px-5 py-2.5 bg-white text-primary font-bold text-xs rounded-xl shadow-lg hover:scale-105 transition-transform flex items-center gap-1.5 cursor-pointer"
-                          >
-                            <span className="material-symbols-outlined text-base">open_in_new</span>
-                            Buka Template di Canva
-                          </button>
-                        )}
-                      </div>
                     </div>
 
                     <div className="p-5 flex-1 flex flex-col justify-between space-y-3">
@@ -558,39 +575,49 @@ export default function TemplatesPage() {
                         )}
                       </div>
 
-                      {/* Tombol Aksi Khusus Mode Pemilihan (Alur 1 & Alur 2) — Tersembunyi di Mode Normal */}
-                      {isSelectionMode && (
-                        <div className="pt-2 border-t border-slate-100">
-                          {isLockedForUser ? (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                openUpgradeModal({
-                                  reason: 'premium_template',
-                                  templateTitle: tpl.title,
-                                });
-                              }}
-                              className="w-full py-2.5 bg-amber-500 hover:bg-amber-600 text-white font-extrabold text-xs rounded-xl transition-colors flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
-                            >
-                              <span className="material-symbols-outlined text-sm">lock</span>
-                              <span>Upgrade ke Pro / Plus</span>
-                            </button>
-                          ) : (
+                      {/* Footer Aksi Kartu: Tepat 1 tombol "Tambahkan ke Jadwal" + 1 tombol "Buka Template di Canva" */}
+                      <div className="pt-3 border-t border-slate-100">
+                        {isLockedForUser ? (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openUpgradeModal({
+                                reason: 'premium_template',
+                                templateTitle: tpl.title,
+                              });
+                            }}
+                            className="w-full py-2.5 bg-amber-500 hover:bg-amber-600 text-white font-extrabold text-xs rounded-xl transition-colors flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
+                          >
+                            <span className="material-symbols-outlined text-sm">lock</span>
+                            <span>Upgrade ke Pro / Plus</span>
+                          </button>
+                        ) : (
+                          <div className="flex flex-col gap-2">
                             <button
                               type="button"
                               disabled={isAnySaving}
-                              onClick={(e) => handleSelectTemplateForSchedule(tpl, e)}
-                              className="w-full py-2.5 bg-[#0046de] hover:bg-[#022467] text-white font-extrabold text-xs rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-sm shadow-blue-600/20 disabled:opacity-60 disabled:cursor-not-allowed"
+                              onClick={(e) => handleAddToScheduleClick(tpl, e)}
+                              className="w-full py-2.5 px-3 bg-[#0046de] hover:bg-[#022467] text-white font-extrabold text-xs rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-sm shadow-blue-600/20 disabled:opacity-60 disabled:cursor-not-allowed"
                             >
                               <span className={`material-symbols-outlined text-sm ${isThisSaving ? 'animate-spin' : ''}`}>
                                 {isThisSaving ? 'progress_activity' : 'event_available'}
                               </span>
                               <span>{isThisSaving ? 'Menyimpan Jadwal...' : 'Tambahkan ke Jadwal'}</span>
                             </button>
-                          )}
-                        </div>
-                      )}
+
+                            <button
+                              type="button"
+                              disabled={isAnySaving}
+                              onClick={(e) => handleOpenCanvaClick(tpl, e)}
+                              className="w-full py-2 px-3 bg-cyan-50 hover:bg-cyan-100 text-[#022467] border border-cyan-200/80 font-bold text-xs rounded-xl transition-colors flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                            >
+                              <span className="material-symbols-outlined text-sm text-[#005da7]">open_in_new</span>
+                              <span>Buka Template di Canva</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
                     </div>
                   </div>
                 );
