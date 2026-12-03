@@ -18,11 +18,17 @@ export default function SetTimePage() {
     return idx >= 0 ? idx + 1 : 10;
   }
 
+  const nowDate = new Date();
   const rawDate = searchParams.get('date');
-  const day = searchParams.get('day') || '24';
-  const monthStr = searchParams.get('month') || 'Oktober';
-  const year = searchParams.get('year') || '2026';
+  const day = searchParams.get('day') || String(nowDate.getDate());
+  const monthStr = searchParams.get('month') || monthNames[nowDate.getMonth()];
+  const year = searchParams.get('year') || String(nowDate.getFullYear());
   const monthNum = searchParams.get('monthNum') ? parseInt(searchParams.get('monthNum'), 10) : getMonthNumber(monthStr);
+
+  // Deteksi zona waktu perangkat pengguna (WIB UTC+7, WITA UTC+8, WIT UTC+9)
+  const tzOffsetMins = -nowDate.getTimezoneOffset();
+  const localTzLabel = tzOffsetMins === 480 ? 'WITA' : tzOffsetMins === 540 ? 'WIT' : 'WIB';
+  const currentLocalClock = `${String(nowDate.getHours()).padStart(2, '0')}:${String(nowDate.getMinutes()).padStart(2, '0')}`;
 
   // Bentuk tanggal ISO YYYY-MM-DD yang presisi
   const dateISO = rawDate && rawDate.includes('-')
@@ -82,8 +88,8 @@ export default function SetTimePage() {
 
           {/* Time Picker Display */}
           <div className="p-6 sm:p-8 bg-slate-50 rounded-3xl text-center space-y-4 border border-slate-200/80">
-            <span className="text-[10px] font-extrabold uppercase tracking-widest text-slate-400">
-              Waktu Tayang Dipilih (Zona WIB):
+            <span className="text-[10px] font-extrabold uppercase tracking-widest text-slate-400 block">
+              Waktu Tayang Dipilih (Zona {localTzLabel} — Jam Perangkat Sekarang: {currentLocalClock} {localTzLabel})
             </span>
 
             <div className="flex items-center justify-center gap-3">

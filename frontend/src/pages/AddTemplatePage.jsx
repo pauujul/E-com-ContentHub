@@ -51,6 +51,8 @@ export default function AddTemplatePage() {
         stage: 'scheduled',
       });
 
+      window.dispatchEvent(new CustomEvent('contenthub:schedule-updated'));
+
       const emailNotif = res?.email_notification;
       const emailStatus = emailNotif?.delivered
         ? 'sent'
@@ -109,7 +111,7 @@ export default function AddTemplatePage() {
                 {formattedDateTitle}
               </h2>
               <p className="text-primary font-extrabold text-sm mb-2">
-                Pukul {timeParam} WIB
+                Pukul {timeParam} {(-new Date().getTimezoneOffset() === 480 ? 'WITA' : -new Date().getTimezoneOffset() === 540 ? 'WIT' : 'WIB')}
               </p>
               <p className="text-slate-500 max-w-md mx-auto text-xs font-medium leading-relaxed">
                 Slot waktu posting Anda telah dikonfirmasi. Tentukan judul postingan dan Anda dapat langsung menyimpannya atau mengedit visual template Canva.

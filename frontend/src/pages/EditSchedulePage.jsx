@@ -89,6 +89,8 @@ export default function EditSchedulePage() {
         ? await api.updatePost(postId, payload)
         : await api.createPost(payload);
 
+      window.dispatchEvent(new CustomEvent('contenthub:schedule-updated'));
+
       setSavedAlert(
         res?.email_notification?.delivered
           ? `Jadwal berhasil disimpan & email konfirmasi telah dikirim ke ${res.email_notification.to}!`

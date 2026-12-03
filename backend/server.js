@@ -2396,6 +2396,7 @@ async function sendScheduledReminders() {
     skipped_consent: 0,
     skipped_tier: 0,
     simulated_or_failed: 0,
+    notified_items: [],
   };
 
   try {
@@ -2606,6 +2607,14 @@ async function sendScheduledReminders() {
         }
         if (isPreReminder) stats.sent_pre_reminders += 1;
         else stats.sent_due_reminders += 1;
+        stats.notified_items.push({
+          id: item.id,
+          user_id: item.user_id,
+          title: scheduleTitle,
+          platform: schedulePlatform,
+          reminder_type: item.reminder_type,
+          start_time: item.start_time,
+        });
         console.log(`   ✅ ${isPreReminder ? 'Pre-reminder' : 'Pengingat'} agenda '${scheduleTitle}' terkirim ke ${item.user_email}`);
       } catch (errSend) {
         await releaseReminderTargets(claimedTargets, flagCol);
@@ -2647,6 +2656,43 @@ app.all('/api/cron/reminders', async (req, res) => {
     });
   } catch (error) {
     res.status(500).json({ success: false, message: 'Gagal menjalankan cron pengingat.', error: error.message });
+  }
+});
+
+// Endpoint Real-Time Workspace Heartbeat (/api/notifications/check)
+// Memastikan email & popup pengingat langsung terkirim presisi detik saat pengguna membuka Workspace
+let lastWorkspaceSweepAt = 0;
+app.all('/api/notifications/check', async (req, res) => {
+  try {
+    const rawUserId = req.body?.user_id || req.query?.user_id;
+    const force = req.body?.force === true || req.query?.force === 'true';
+    const userId = rawUserId ? parseInt(rawUserId, 10) : null;
+
+    const nowMs = Date.now();
+    if (!force && nowMs - lastWorkspaceSweepAt < 20000) {
+      return res.json({
+        success: true,
+        throttled: true,
+        timestamp: new Date(nowMs).toISOString(),
+        due_for_user: [],
+      });
+    }
+
+    lastWorkspaceSweepAt = nowMs;
+    const result = await sendScheduledReminders();
+    const dueForUser = userId
+      ? (result.notified_items || []).filter((it) => Number(it.user_id) === Number(userId))
+      : [];
+
+    res.json({
+      success: true,
+      throttled: false,
+      timestamp: new Date().toISOString(),
+      due_for_user: dueForUser,
+      ...result,
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: 'Gagal memeriksa pengingat aktif.', error: error.message });
   }
 });
 

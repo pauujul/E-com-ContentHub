@@ -7,6 +7,7 @@ import { ScheduleProvider } from './context/ScheduleContext';
 import CartDrawer from './components/CartDrawer';
 import ErrorBoundary from './components/ErrorBoundary';
 import ScrollToTop from './components/ScrollToTop';
+import ReminderMonitor from './components/ReminderMonitor';
 
 // Pages
 import HomePage from './pages/HomePage';
@@ -78,6 +79,7 @@ export default function App() {
             <ScheduleProvider>
               <CartProvider>
                 <CartDrawer />
+                <ReminderMonitor />
                 <Routes>
                 {/* 1. Public Marketing Pages */}
                 <Route path="/" element={<HomePage />} />

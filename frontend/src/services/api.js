@@ -251,6 +251,11 @@ export const api = {
     return res.data;
   },
 
+  checkReminders: async (userId, force = false) => {
+    const res = await apiClient.post('/notifications/check', { user_id: userId, force });
+    return res.data;
+  },
+
   // ==========================================
   // 5. UNIVERSAL CONTENT & STATIC PAGES (CRUD)
   // Terms, Privacy, Partnerships (Canva), Articles, About

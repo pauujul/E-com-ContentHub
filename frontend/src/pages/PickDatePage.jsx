@@ -6,12 +6,13 @@ export default function PickDatePage() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
 
-  // Ambil parameter tanggal dari URL jika ada, atau gunakan default hari ini
-  const initialYear = parseInt(searchParams.get('year'), 10) || 2026;
-  const initialMonth = searchParams.get('month') 
+  // Ambil parameter tanggal dari URL jika ada, atau gunakan default tanggal hari ini
+  const nowDate = new Date();
+  const initialYear = parseInt(searchParams.get('year'), 10) || nowDate.getFullYear();
+  const initialMonth = searchParams.get('month')
     ? (isNaN(searchParams.get('month')) ? parseMonthNameToIndex(searchParams.get('month')) : parseInt(searchParams.get('month'), 10) - 1)
-    : 9; // Default 9 = Oktober (0-indexed)
-  const initialDay = parseInt(searchParams.get('day'), 10) || 24;
+    : nowDate.getMonth();
+  const initialDay = parseInt(searchParams.get('day'), 10) || nowDate.getDate();
 
   const [viewDate, setViewDate] = useState(new Date(initialYear, initialMonth, 1));
   const [selectedDay, setSelectedDay] = useState(initialDay);
