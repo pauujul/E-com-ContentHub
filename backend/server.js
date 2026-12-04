@@ -232,10 +232,16 @@ async function resolveSmtpConfig() {
   }
 
   let emailConfig = null;
-  if (db.isPostgres && db.isPostgres()) {
-    const emailRes = await db.query("SELECT value FROM web_settings WHERE key = 'email'");
-    if (emailRes.rows.length > 0) emailConfig = emailRes.rows[0].value;
-  } else {
+  if ((db.hasPostgresConfig && db.hasPostgresConfig()) || (db.isPostgres && db.isPostgres())) {
+    try {
+      const emailRes = await db.query("SELECT value FROM web_settings WHERE key = 'email'");
+      if (emailRes.rows.length > 0) emailConfig = emailRes.rows[0].value;
+    } catch (e) {
+      console.warn('⚠️  Gagal membaca SMTP web_settings dari DB:', e.message);
+    }
+  }
+
+  if (!emailConfig) {
     const store = db.getStore ? db.getStore() : null;
     emailConfig = store?.web_settings?.email;
   }
@@ -263,36 +269,47 @@ async function sendEmailNotification(to, subject, bodyText, templateType = 'gene
   console.log(`   To: ${to}`);
   console.log(`   Subject: ${subject}`);
 
+  let transporter = null;
   try {
     const smtpConfig = await resolveSmtpConfig();
 
     if (smtpConfig) {
       const isGmail = smtpConfig.host.includes('gmail.com');
-      const transporter = nodemailer.createTransport(
-        isGmail
-          ? {
-              service: 'gmail',
-              auth: {
-                user: smtpConfig.user,
-                pass: smtpConfig.pass,
-              },
-            }
-          : {
-              host: smtpConfig.host,
-              port: smtpConfig.port,
-              secure: smtpConfig.secure,
-              auth: {
-                user: smtpConfig.user,
-                pass: smtpConfig.pass,
-              },
-            }
-      );
+      const transportBase = isGmail
+        ? {
+            service: 'gmail',
+            auth: {
+              user: smtpConfig.user,
+              pass: smtpConfig.pass,
+            },
+          }
+        : {
+            host: smtpConfig.host,
+            port: smtpConfig.port,
+            secure: smtpConfig.secure,
+            auth: {
+              user: smtpConfig.user,
+              pass: smtpConfig.pass,
+            },
+          };
 
+      transporter = nodemailer.createTransport({
+        ...transportBase,
+        connectionTimeout: 10000,
+        greetingTimeout: 10000,
+        socketTimeout: 15000,
+      });
+
+      const isSecurityEmail = ['forgot_password', 'reset_password', 'reset_password_success', 'change_password'].includes(templateType);
       // Untuk Gmail SMTP, alamat From harus selaras dengan akun Gmail terautentikasi agar tidak diblokir/masuk spam
-      const effectiveFrom =
-        isGmail && (!smtpConfig.from || smtpConfig.from.includes('contenthub.id'))
-          ? `ContentHub <${smtpConfig.user}>`
-          : smtpConfig.from;
+      let effectiveFrom = smtpConfig.from;
+      if (isGmail) {
+        if (!effectiveFrom || effectiveFrom.includes('contenthub.id')) {
+          effectiveFrom = `ContentHub <${smtpConfig.user}>`;
+        } else if (!isSecurityEmail && effectiveFrom.includes('ContentHub Security')) {
+          effectiveFrom = effectiveFrom.replace('ContentHub Security', 'ContentHub');
+        }
+      }
 
       const mailOptions = {
         from: effectiveFrom,
@@ -316,6 +333,12 @@ async function sendEmailNotification(to, subject, bodyText, templateType = 'gene
   } catch (err) {
     console.error('   ❌ GAGAL Mengirim Email via SMTP:', err.message);
     throw err;
+  } finally {
+    if (transporter && typeof transporter.close === 'function') {
+      try {
+        transporter.close();
+      } catch (_) {}
+    }
   }
 }
 
@@ -2754,15 +2777,17 @@ app.all('/api/cron/reminders', async (req, res) => {
 
 // Endpoint Real-Time Workspace Heartbeat (/api/notifications/check)
 // Memastikan email & popup pengingat langsung terkirim presisi detik saat pengguna membuka Workspace
-let lastWorkspaceSweepAt = 0;
+const lastSweepByUser = new Map();
 app.all('/api/notifications/check', async (req, res) => {
   try {
     const rawUserId = req.body?.user_id || req.query?.user_id;
     const force = req.body?.force === true || req.query?.force === 'true';
     const userId = rawUserId ? parseInt(rawUserId, 10) : null;
+    const throttleKey = userId || 'global';
 
     const nowMs = Date.now();
-    if (!force && nowMs - lastWorkspaceSweepAt < 20000) {
+    const lastSweepAt = lastSweepByUser.get(throttleKey) || 0;
+    if (!force && nowMs - lastSweepAt < 15000) {
       return res.json({
         success: true,
         throttled: true,
@@ -2771,7 +2796,7 @@ app.all('/api/notifications/check', async (req, res) => {
       });
     }
 
-    lastWorkspaceSweepAt = nowMs;
+    lastSweepByUser.set(throttleKey, nowMs);
     const result = await sendScheduledReminders();
     const dueForUser = userId
       ? (result.notified_items || []).filter((it) => Number(it.user_id) === Number(userId))

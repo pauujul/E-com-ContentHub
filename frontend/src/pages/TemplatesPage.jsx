@@ -182,6 +182,8 @@ export default function TemplatesPage() {
           ? 'sent'
           : emailNotif?.simulated
           ? 'simulated'
+          : emailNotif?.error
+          ? 'failed'
           : emailNotif?.skippedReason || 'none';
 
         navigate(

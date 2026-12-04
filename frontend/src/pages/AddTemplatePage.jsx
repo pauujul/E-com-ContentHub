@@ -137,6 +137,8 @@ export default function AddTemplatePage() {
         ? 'sent'
         : emailNotif?.simulated
         ? 'simulated'
+        : emailNotif?.error
+        ? 'failed'
         : emailNotif?.skippedReason || 'none';
 
       const targetMonth = parsedTargetDate.getMonth();

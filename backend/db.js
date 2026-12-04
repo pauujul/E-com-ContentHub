@@ -562,17 +562,20 @@ function initPostgres() {
     // Default to true when pool is configured with DATABASE_URL
     isPostgresConnected = !!(process.env.DATABASE_URL || process.env.DB_HOST);
 
-    pool.connect((err, client, release) => {
-      if (err) {
-        console.warn('⚠️  PostgreSQL belum dapat dijangkau (' + err.message + '). Mengaktifkan Local Resilient Store.');
-        isPostgresConnected = false;
-      } else {
-        isPostgresConnected = true;
-        console.log('✅ Terhubung sukses ke PostgreSQL/Neon Cloud.');
-        release();
-        syncLocalStoreFromPostgres();
-      }
-    });
+    // Hanya jalankan test koneksi awal & keep-alive interval pada server persisten (non-serverless)
+    if (!process.env.VERCEL) {
+      pool.connect((err, client, release) => {
+        if (err) {
+          console.warn('⚠️  PostgreSQL belum dapat dijangkau (' + err.message + '). Mengaktifkan Local Resilient Store.');
+          isPostgresConnected = false;
+        } else {
+          isPostgresConnected = true;
+          console.log('✅ Terhubung sukses ke PostgreSQL/Neon Cloud.');
+          release();
+          syncLocalStoreFromPostgres();
+        }
+      });
+    }
 
     pool.on('error', (err) => {
       // Idle client timeouts are standard behavior in Neon Cloud / serverless pg
@@ -582,25 +585,26 @@ function initPostgres() {
   }
 }
 
-// Background keep-alive ping (setiap 25 detik) untuk mencegah Neon idle timeout
-// dan memastikan status isPostgresConnected otomatis pulih jika jaringan sempat terputus
-setInterval(async () => {
-  if (pool && (process.env.DATABASE_URL || process.env.DB_HOST)) {
-    try {
-      await pool.query('SELECT 1');
-      if (!isPostgresConnected) {
-        isPostgresConnected = true;
-        console.log('🔄 Koneksi PostgreSQL/Neon Cloud pulih dan kembali aktif.');
-        syncLocalStoreFromPostgres();
-      }
-    } catch (err) {
-      const isConnError = ['ECONNREFUSED', 'ENOTFOUND', 'ETIMEDOUT', '57P01'].includes(err.code) || (err.message && err.message.includes('Connection terminated'));
-      if (isConnError) {
-        isPostgresConnected = false;
+// Background keep-alive ping (setiap 25 detik) hanya untuk mode non-serverless
+if (!process.env.VERCEL) {
+  setInterval(async () => {
+    if (pool && (process.env.DATABASE_URL || process.env.DB_HOST)) {
+      try {
+        await pool.query('SELECT 1');
+        if (!isPostgresConnected) {
+          isPostgresConnected = true;
+          console.log('🔄 Koneksi PostgreSQL/Neon Cloud pulih dan kembali aktif.');
+          syncLocalStoreFromPostgres();
+        }
+      } catch (err) {
+        const isConnError = ['ECONNREFUSED', 'ENOTFOUND', 'ETIMEDOUT', '57P01'].includes(err.code) || (err.message && err.message.includes('Connection terminated'));
+        if (isConnError) {
+          isPostgresConnected = false;
+        }
       }
     }
-  }
-}, 25000);
+  }, 25000);
+}
 
 // Sinkronisasi data pengguna dari PostgreSQL Neon ke local_store.json
 async function syncLocalStoreFromPostgres() {
@@ -622,6 +626,7 @@ let localData = loadLocalStore();
 
 // Wrapper query yang mendukung PostgreSQL jika aktif, dan local fallback store jika offline
 const db = {
+  hasPostgresConfig: () => Boolean(pool),
   isPostgres: () => isPostgresConnected,
   // getStore hanya aktif jika PostgreSQL sedang offline / terputus
   getStore: () => (isPostgresConnected ? null : localData),

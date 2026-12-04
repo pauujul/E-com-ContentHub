@@ -301,6 +301,7 @@ export default function DragDropContentPage() {
         });
         setFeedbackMsg(`Kartu baru '${res.data.judul}' berhasil disimpan!`);
         setTimeout(() => setFeedbackMsg(''), 3500);
+        window.dispatchEvent(new CustomEvent('contenthub:schedule-updated'));
         loadPosts();
       }
     } catch (err) {
@@ -358,6 +359,7 @@ export default function DragDropContentPage() {
         setEditingCard(null);
         setFeedbackMsg(`Perubahan kartu '${res.data.judul}' berhasil diperbarui!`);
         setTimeout(() => setFeedbackMsg(''), 3500);
+        window.dispatchEvent(new CustomEvent('contenthub:schedule-updated'));
         loadPosts();
       }
     } catch (err) {

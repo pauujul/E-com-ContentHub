@@ -360,10 +360,12 @@ export default function CalendarPage() {
                   </p>
                   <p className="text-emerald-700 mt-0.5">
                     {emailNotifStatus === 'sent'
-                      ? `Email konfirmasi telah dikirim ke ${currentUser?.email || 'email Anda'}, dan pengingat otomatis akan dikirim menjelang serta saat waktu tayang.`
+                      ? `Email konfirmasi telah dikirim ke ${currentUser?.email || 'email Anda'} (cek Inbox/Spam/Promosi). Pengingat otomatis juga akan dikirim saat mendekati dan tepat pada waktu tayang.`
                       : emailNotifStatus === 'user_unsubscribed'
                       ? 'Jadwal tersimpan di kalender (notifikasi email sedang dinonaktifkan di Profil Anda).'
-                      : `Jadwal tersimpan di kalender dan dijadwalkan untuk pengingat otomatis ke ${currentUser?.email || 'email Anda'}.`}
+                      : emailNotifStatus === 'simulated'
+                      ? 'Jadwal tersimpan di kalender, namun server SMTP email sedang dalam mode simulasi sehingga email Gmail belum terkirim.'
+                      : `Jadwal tersimpan di kalender. Status email ke ${currentUser?.email || 'email Anda'}: ${emailNotifStatus || 'menunggu pengiriman'}.`}
                   </p>
                 </div>
               </div>

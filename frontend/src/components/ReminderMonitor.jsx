@@ -16,6 +16,7 @@ export default function ReminderMonitor() {
   const [alerts, setAlerts] = useState([]);
   const timersRef = useRef([]);
   const shownKeysRef = useRef(new Set());
+  const clockOffsetMsRef = useRef(0);
 
   const clearScheduledTimers = () => {
     timersRef.current.forEach((t) => clearTimeout(t));
@@ -24,9 +25,15 @@ export default function ReminderMonitor() {
 
   const triggerCheck = useCallback(
     async (force = false) => {
-      if (!currentUser?.id) return;
+      if (!currentUser?.id) return null;
       try {
         const res = await api.checkReminders(currentUser.id, force);
+        if (res?.timestamp) {
+          const serverMs = new Date(res.timestamp).getTime();
+          if (!isNaN(serverMs)) {
+            clockOffsetMsRef.current = serverMs - Date.now();
+          }
+        }
         if (res?.success && Array.isArray(res.due_for_user) && res.due_for_user.length > 0) {
           const freshAlerts = [];
           for (const item of res.due_for_user) {
@@ -40,8 +47,10 @@ export default function ReminderMonitor() {
             setAlerts((prev) => [...freshAlerts, ...prev].slice(0, 3));
           }
         }
+        return res;
       } catch (err) {
         // Diamkan error jaringan sementara agar tidak mengganggu navigasi pengguna
+        return null;
       }
     },
     [currentUser?.id]
@@ -54,7 +63,7 @@ export default function ReminderMonitor() {
     try {
       const res = await api.getPosts({ user_id: currentUser.id });
       const posts = res?.success && Array.isArray(res.data) ? res.data : [];
-      const now = Date.now();
+      const effectiveNow = Date.now() + clockOffsetMsRef.current;
       const maxHorizon = 2 * 60 * 60 * 1000; // 2 jam ke depan
 
       let hasImmediateDue = false;
@@ -65,23 +74,32 @@ export default function ReminderMonitor() {
         if (isNaN(targetMs)) continue;
 
         // Jika ada agenda baru saja jatuh tempo dalam 2 jam terakhir dan belum ternotifikasi
-        if (!p.notification_sent && targetMs <= now && now - targetMs <= maxHorizon) {
+        if (!p.notification_sent && targetMs <= effectiveNow && effectiveNow - targetMs <= maxHorizon) {
           hasImmediateDue = true;
         }
 
-        // Pasang timer presisi detik untuk Due Reminder (targetMs + 1.5 detik)
-        if (!p.notification_sent && targetMs > now && targetMs - now <= maxHorizon) {
-          const delayDue = targetMs - now + 1500;
-          const tDue = setTimeout(() => {
-            triggerCheck(true).then(() => syncTimers());
+        // Pasang timer presisi detik selaras jam server untuk Due Reminder (targetMs + 1.5 detik)
+        if (!p.notification_sent && targetMs > effectiveNow && targetMs - effectiveNow <= maxHorizon) {
+          const delayDue = Math.max(500, targetMs - effectiveNow + 1500);
+          const tDue = setTimeout(async () => {
+            const checkRes = await triggerCheck(true);
+            // Jika jam sempat selisih beberapa detik dengan server, coba ulang 4 detik kemudian
+            if (!checkRes?.due_for_user?.length) {
+              const retryTimer = setTimeout(() => {
+                triggerCheck(true).then(() => syncTimers());
+              }, 4000);
+              timersRef.current.push(retryTimer);
+            } else {
+              syncTimers();
+            }
           }, delayDue);
           timersRef.current.push(tDue);
         }
 
         // Pasang timer presisi untuk Pre-Reminder H-30 menit
         const preMs = targetMs - 30 * 60 * 1000;
-        if (!p.pre_reminder_sent && !p.notification_sent && preMs > now && preMs - now <= maxHorizon) {
-          const delayPre = preMs - now + 1500;
+        if (!p.pre_reminder_sent && !p.notification_sent && preMs > effectiveNow && preMs - effectiveNow <= maxHorizon) {
+          const delayPre = Math.max(500, preMs - effectiveNow + 1500);
           const tPre = setTimeout(() => {
             triggerCheck(true);
           }, delayPre);
@@ -104,23 +122,33 @@ export default function ReminderMonitor() {
       return;
     }
 
-    syncTimers();
-    triggerCheck(false);
+    triggerCheck(false).then(() => {
+      syncTimers();
+    });
 
     const intervalId = setInterval(() => {
       triggerCheck(false);
     }, 30000);
 
     const handleScheduleUpdated = () => {
-      syncTimers();
+      triggerCheck(false).then(() => syncTimers());
+    };
+
+    const handleVisibilityOrFocus = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      triggerCheck(true).then(() => syncTimers());
     };
 
     window.addEventListener('contenthub:schedule-updated', handleScheduleUpdated);
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
 
     return () => {
       clearInterval(intervalId);
       clearScheduledTimers();
       window.removeEventListener('contenthub:schedule-updated', handleScheduleUpdated);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
     };
   }, [currentUser?.id, location.pathname, syncTimers, triggerCheck]);
 
