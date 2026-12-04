@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import Sidebar from '../components/Sidebar';
 import api from '../services/api';
@@ -16,7 +16,12 @@ export default function DragDropContentPage() {
   });
   const [loading, setLoading] = useState(true);
   const [feedbackMsg, setFeedbackMsg] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
   const [draggedItem, setDraggedItem] = useState(null);
+  const [dragOverCol, setDragOverCol] = useState(null);
+  const draggedItemRef = useRef(null);
+  const feedbackTimerRef = useRef(null);
+  const errorTimerRef = useRef(null);
 
   // Sample Preset Visual UMKM untuk mempermudah user
   const samplePresets = [
@@ -67,46 +72,155 @@ export default function DragDropContentPage() {
     }
   };
 
+  const showFeedback = (msg, duration = 3500) => {
+    if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
+    setErrorMsg('');
+    setFeedbackMsg(msg);
+    feedbackTimerRef.current = setTimeout(() => setFeedbackMsg(''), duration);
+  };
+
+  const showError = (msg, duration = 4500) => {
+    if (errorTimerRef.current) clearTimeout(errorTimerRef.current);
+    setFeedbackMsg('');
+    setErrorMsg(msg);
+    errorTimerRef.current = setTimeout(() => setErrorMsg(''), duration);
+  };
+
   useEffect(() => {
     loadPosts();
-  }, [currentUser]);
+  }, [currentUser?.id]);
+
+  useEffect(() => {
+    return () => {
+      if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
+      if (errorTimerRef.current) clearTimeout(errorTimerRef.current);
+    };
+  }, []);
 
   // Drag and drop handlers
-  const handleDragStart = (item, sourceCol) => {
-    setDraggedItem({ item, sourceCol });
+  const handleDragStart = (e, item, sourceCol) => {
+    const dragPayload = { item, sourceCol };
+    draggedItemRef.current = dragPayload;
+    setDraggedItem(dragPayload);
+    if (e?.dataTransfer) {
+      e.dataTransfer.effectAllowed = 'move';
+      try {
+        e.dataTransfer.setData('text/plain', String(item.id));
+      } catch (_) {
+        // Abaikan jika browser membatasi setData
+      }
+    }
   };
 
-  const handleDragOver = (e) => {
+  const handleDragEnd = () => {
+    draggedItemRef.current = null;
+    setDraggedItem(null);
+    setDragOverCol(null);
+  };
+
+  const handleDragOver = (e, targetCol) => {
     e.preventDefault();
+    if (e.dataTransfer) {
+      e.dataTransfer.dropEffect = 'move';
+    }
+    if (targetCol && dragOverCol !== targetCol) {
+      setDragOverCol(targetCol);
+    }
   };
 
-  const handleDrop = async (targetCol) => {
-    if (!draggedItem || draggedItem.sourceCol === targetCol) return;
+  const handleDragLeave = (e, targetCol) => {
+    if (e.currentTarget && e.relatedTarget && e.currentTarget.contains(e.relatedTarget)) {
+      return;
+    }
+    setDragOverCol((prev) => (prev === targetCol ? null : prev));
+  };
 
-    const { item, sourceCol } = draggedItem;
+  const handleDrop = async (e, targetCol) => {
+    if (e?.preventDefault) e.preventDefault();
+    if (e?.stopPropagation) e.stopPropagation();
+    setDragOverCol(null);
 
-    // Optimistic UI update
-    const sourceList = columns[sourceCol].filter((i) => i.id !== item.id);
-    const targetList = [...columns[targetCol], { ...item, stage: targetCol }];
+    const activeDrag = draggedItemRef.current || draggedItem;
+    if (!activeDrag || activeDrag.sourceCol === targetCol) {
+      draggedItemRef.current = null;
+      setDraggedItem(null);
+      return;
+    }
 
-    setColumns({
-      ...columns,
-      [sourceCol]: sourceList,
-      [targetCol]: targetList,
-    });
+    const { item, sourceCol } = activeDrag;
+    draggedItemRef.current = null;
     setDraggedItem(null);
 
-    // Kirim perubahan posisi ke database PostgreSQL / Neon
+    const nextTargetLen = columns[targetCol].some((i) => i.id === item.id)
+      ? columns[targetCol].length
+      : columns[targetCol].length + 1;
+    const targetOrderPosition = Math.max(0, nextTargetLen - 1);
+
+    // Optimistic UI update dengan functional state agar aman untuk pemindahan beruntun tanpa full-board refresh
+    setColumns((prev) => {
+      const cleanSource = prev[sourceCol].filter((i) => i.id !== item.id);
+      const alreadyInTarget = prev[targetCol].some((i) => i.id === item.id);
+      const cleanTarget = alreadyInTarget
+        ? prev[targetCol].map((i) => (i.id === item.id ? { ...i, stage: targetCol } : i))
+        : [...prev[targetCol], { ...item, stage: targetCol }];
+      return {
+        ...prev,
+        [sourceCol]: cleanSource,
+        [targetCol]: cleanTarget,
+      };
+    });
+
+    const rollbackCard = () => {
+      setColumns((prev) => {
+        if (!prev[targetCol].some((i) => i.id === item.id)) {
+          return prev;
+        }
+        const cleanTarget = prev[targetCol].filter((i) => i.id !== item.id);
+        const restoredSource = prev[sourceCol].some((i) => i.id === item.id)
+          ? prev[sourceCol]
+          : [...prev[sourceCol], item];
+        return {
+          ...prev,
+          [targetCol]: cleanTarget,
+          [sourceCol]: restoredSource,
+        };
+      });
+    };
+
+    // Kirim perubahan posisi ke database PostgreSQL / Neon tanpa memuat ulang papan
     try {
-      const res = await api.updatePostStage(item.id, targetCol, targetList.length - 1);
-      if (res.success) {
-        setFeedbackMsg(`Kartu '${item.judul}' berhasil dipindahkan ke tahapan '${getStageTitle(targetCol)}'.`);
-        setTimeout(() => setFeedbackMsg(''), 3500);
+      const res = await api.updatePostStage(item.id, targetCol, targetOrderPosition);
+      if (res?.success) {
+        if (res.data) {
+          setColumns((prev) => ({
+            ...prev,
+            [targetCol]: prev[targetCol].map((i) => (i.id === item.id ? { ...i, ...res.data, stage: targetCol } : i)),
+          }));
+        }
+        window.dispatchEvent(new CustomEvent('contenthub:schedule-updated', { detail: { source: 'drag-drop', postId: item.id, stage: targetCol } }));
+        showFeedback(`Kartu '${item.judul}' berhasil dipindahkan ke tahapan '${getStageTitle(targetCol)}'.`, 3500);
+      } else {
+        rollbackCard();
+        showError(res?.message || 'Gagal menyimpan posisi kartu ke database.');
       }
     } catch (err) {
       console.error('Gagal menyimpan posisi kartu ke database:', err);
-      loadPosts();
+      rollbackCard();
+      const errData = err?.response?.data;
+      if (err?.response?.status === 403 && errData?.code === 'FEATURE_LOCKED_DRAG_DROP') {
+        openUpgradeModal({ reason: 'drag_drop' });
+        showError(errData.message || 'Fitur Drag & Drop Planner terkunci pada Paket Free.');
+      } else {
+        showError(errData?.message || 'Gagal menyimpan posisi kartu ke server. Posisi kartu dikembalikan.');
+      }
     }
+  };
+
+  const getColumnDropClass = (colKey, hoverBorderClass, activeClass) => {
+    const isDropTarget = dragOverCol === colKey && draggedItem?.sourceCol !== colKey;
+    return `rounded-3xl p-4 sm:p-5 border flex flex-col min-h-[580px] transition-colors ${
+      isDropTarget ? activeClass : `bg-slate-100/80 border-slate-200 ${hoverBorderClass}`
+    }`;
   };
 
   const getStageTitle = (col) => {
@@ -277,8 +391,11 @@ export default function DragDropContentPage() {
       <div
         key={item.id}
         draggable
-        onDragStart={() => handleDragStart(item, stageCol)}
-        className="p-4 bg-white rounded-2xl shadow-xs border border-slate-200 cursor-grab active:cursor-grabbing hover:shadow-lg hover:border-primary/40 transition-all space-y-3 group"
+        onDragStart={(e) => handleDragStart(e, item, stageCol)}
+        onDragEnd={handleDragEnd}
+        className={`p-4 bg-white rounded-2xl shadow-xs border cursor-grab active:cursor-grabbing hover:shadow-lg hover:border-primary/40 transition-all space-y-3 group ${
+          draggedItem?.item?.id === item.id ? 'opacity-50 scale-[0.98] border-primary/50' : 'border-slate-200'
+        }`}
       >
         {/* Gambar Thumbnail Jika Ada */}
         {item.thumbnail_url ? (
@@ -418,6 +535,12 @@ export default function DragDropContentPage() {
               <span>{feedbackMsg}</span>
             </div>
           )}
+          {errorMsg && (
+            <div className="p-3.5 bg-red-50 text-red-800 rounded-2xl text-xs font-bold border border-red-200 flex items-center gap-2 animate-in fade-in duration-200 shadow-xs">
+              <span className="material-symbols-outlined text-base text-red-600">error</span>
+              <span>{errorMsg}</span>
+            </div>
+          )}
 
           {/* Kanban Board Grid */}
           {loading ? (
@@ -461,9 +584,10 @@ export default function DragDropContentPage() {
               
               {/* Kolom 1: Ide Konten (Backlog) */}
               <div
-                onDragOver={handleDragOver}
-                onDrop={() => handleDrop('backlog')}
-                className="bg-slate-100/80 rounded-3xl p-4 sm:p-5 border border-slate-200 flex flex-col min-h-[580px] transition-colors hover:border-blue-300"
+                onDragOver={(e) => handleDragOver(e, 'backlog')}
+                onDragLeave={(e) => handleDragLeave(e, 'backlog')}
+                onDrop={(e) => handleDrop(e, 'backlog')}
+                className={getColumnDropClass('backlog', 'hover:border-blue-300', 'bg-blue-50/70 border-blue-400 ring-2 ring-blue-200/70')}
               >
                 <div className="flex justify-between items-center mb-4 px-1">
                   <div className="flex items-center gap-2">
@@ -488,9 +612,10 @@ export default function DragDropContentPage() {
 
               {/* Kolom 2: Desain & Visual Canva */}
               <div
-                onDragOver={handleDragOver}
-                onDrop={() => handleDrop('design')}
-                className="bg-slate-100/80 rounded-3xl p-4 sm:p-5 border border-slate-200 flex flex-col min-h-[580px] transition-colors hover:border-purple-300"
+                onDragOver={(e) => handleDragOver(e, 'design')}
+                onDragLeave={(e) => handleDragLeave(e, 'design')}
+                onDrop={(e) => handleDrop(e, 'design')}
+                className={getColumnDropClass('design', 'hover:border-purple-300', 'bg-purple-50/70 border-purple-400 ring-2 ring-purple-200/70')}
               >
                 <div className="flex justify-between items-center mb-4 px-1">
                   <div className="flex items-center gap-2">
@@ -515,9 +640,10 @@ export default function DragDropContentPage() {
 
               {/* Kolom 3: Siap Publish */}
               <div
-                onDragOver={handleDragOver}
-                onDrop={() => handleDrop('ready')}
-                className="bg-slate-100/80 rounded-3xl p-4 sm:p-5 border border-slate-200 flex flex-col min-h-[580px] transition-colors hover:border-amber-300"
+                onDragOver={(e) => handleDragOver(e, 'ready')}
+                onDragLeave={(e) => handleDragLeave(e, 'ready')}
+                onDrop={(e) => handleDrop(e, 'ready')}
+                className={getColumnDropClass('ready', 'hover:border-amber-300', 'bg-amber-50/70 border-amber-400 ring-2 ring-amber-200/70')}
               >
                 <div className="flex justify-between items-center mb-4 px-1">
                   <div className="flex items-center gap-2">
@@ -542,9 +668,10 @@ export default function DragDropContentPage() {
 
               {/* Kolom 4: Terjadwal di Kalender */}
               <div
-                onDragOver={handleDragOver}
-                onDrop={() => handleDrop('scheduled')}
-                className="bg-slate-100/80 rounded-3xl p-4 sm:p-5 border border-slate-200 flex flex-col min-h-[580px] transition-colors hover:border-emerald-300"
+                onDragOver={(e) => handleDragOver(e, 'scheduled')}
+                onDragLeave={(e) => handleDragLeave(e, 'scheduled')}
+                onDrop={(e) => handleDrop(e, 'scheduled')}
+                className={getColumnDropClass('scheduled', 'hover:border-emerald-300', 'bg-emerald-50/70 border-emerald-400 ring-2 ring-emerald-200/70')}
               >
                 <div className="flex justify-between items-center mb-4 px-1">
                   <div className="flex items-center gap-2">

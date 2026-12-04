@@ -3468,6 +3468,10 @@ app.patch('/api/posts/:id', handleAttachPostTemplate);
 app.patch('/api/posts/:id/stage', async (req, res) => {
   try {
     const { id } = req.params;
+    const postId = parseInt(id, 10);
+    if (!Number.isInteger(postId) || postId <= 0) {
+      return res.status(400).json({ success: false, message: 'ID post tidak valid' });
+    }
     const { stage, order_position } = req.body;
 
     const validStages = ['backlog', 'design', 'ready', 'scheduled'];
@@ -3478,11 +3482,11 @@ app.patch('/api/posts/:id/stage', async (req, res) => {
     // VALIDASI TIER: Drag & Drop Planner dikunci total untuk Paket Free
     let postUserId = 1;
     if (db.isPostgres && db.isPostgres()) {
-      const pCheck = await db.query('SELECT user_id FROM content_posts WHERE id = $1', [id]);
+      const pCheck = await db.query('SELECT user_id FROM content_posts WHERE id = $1', [postId]);
       if (pCheck.rows.length > 0) postUserId = pCheck.rows[0].user_id;
     } else {
       const store = db.getStore ? db.getStore() : null;
-      const p = store?.content_posts?.find((x) => x.id === parseInt(id, 10));
+      const p = store?.content_posts?.find((x) => x.id === postId);
       if (p) postUserId = p.user_id;
     }
     const tier = await getUserSubscriptionTier(postUserId);
@@ -3511,16 +3515,21 @@ app.patch('/api/posts/:id/stage', async (req, res) => {
       });
     }
 
+    const posVal =
+      order_position !== undefined && order_position !== null && !isNaN(parseInt(order_position, 10))
+        ? parseInt(order_position, 10)
+        : null;
+
     const query = `
       UPDATE content_posts 
-      SET stage = $1, 
-          status = CASE WHEN $1 = 'scheduled' THEN 'Scheduled' ELSE status END,
-          order_position = COALESCE($2, order_position),
+      SET stage = $1::varchar, 
+          status = CASE WHEN $1::text = 'scheduled' THEN 'Scheduled' ELSE status END,
+          order_position = COALESCE($2::integer, order_position),
           updated_at = NOW()
-      WHERE id = $3
+      WHERE id = $3::integer
       RETURNING *;
     `;
-    const result = await db.query(query, [stage, order_position, id]);
+    const result = await db.query(query, [stage, posVal, postId]);
     if (result.rows.length === 0) return res.status(404).json({ success: false, message: 'Post tidak ditemukan' });
 
     const movedPost = result.rows[0];
@@ -3541,7 +3550,7 @@ app.patch('/api/posts/:id/stage', async (req, res) => {
     res.json({
       success: true,
       message: `Posisi kartu berhasil dipindahkan ke tahapan '${stage}' dan tersimpan permanen di database.`,
-      data: movedPost,
+      data: formatPostWithTemplateAliases(movedPost),
       email_notification: emailNotification,
     });
   } catch (error) {
