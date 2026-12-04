@@ -210,6 +210,15 @@
       #snap-midtrans,
       iframe[name^="popup_"],
       iframe[src*="midtrans.com"] {
+        position: fixed !important;
+        top: 0 !important;
+        left: 0 !important;
+        width: 100vw !important;
+        height: 100dvh !important;
+        min-height: 100vh !important;
+        max-width: none !important;
+        max-height: none !important;
+        z-index: 999999 !important;
         clip-path: polygon(0 0, calc(100% - 150px) 0, 100% 150px, 100% 100%, 0 100%) !important;
         -webkit-clip-path: polygon(0 0, calc(100% - 150px) 0, 100% 150px, 100% 100%, 0 100%) !important;
       }
@@ -237,9 +246,17 @@
             el.style.setProperty('clip-path', 'polygon(0 0, calc(100% - 150px) 0, 100% 150px, 100% 100%, 0 100%)', 'important');
             el.style.setProperty('-webkit-clip-path', 'polygon(0 0, calc(100% - 150px) 0, 100% 150px, 100% 100%, 0 100%)', 'important');
           }
+          el.style.setProperty('width', '100vw', 'important');
+          el.style.setProperty('height', '100dvh', 'important');
         });
       });
-      snapObserver.observe(document.documentElement, { childList: true, subtree: true });
+      if (document.body) {
+        snapObserver.observe(document.body, { childList: true, subtree: false });
+      } else {
+        document.addEventListener('DOMContentLoaded', () => {
+          if (document.body) snapObserver.observe(document.body, { childList: true, subtree: false });
+        });
+      }
     </script>
   </head>
 
@@ -342,7 +359,7 @@
           </h2>
 
           <p class="text-sm text-slate-600 leading-relaxed">
-            ContentHub menawarkan fleksibilitas pembiayaan yang ramah bagi arus kas usaha kecil, mulai dari paket gratis untuk pemula hingga paket Hero Pro seharga Rp98.000 dengan garansi transaksi aman terverifikasi via QRIS dan Virtual Account perbankan nasional.
+            ContentHub menawarkan fleksibilitas pembiayaan yang ramah bagi arus kas usaha kecil, mulai dari paket gratis untuk pemula hingga paket berbayar mulai Rp60.000 dengan garansi transaksi aman terverifikasi via QRIS dan Virtual Account perbankan nasional.
           </p>
 
           <div class="space-y-3">

@@ -1,16 +1,19 @@
 import React, { useState, useEffect } from 'react';
-import { useParams, Link, useNavigate } from 'react-router-dom';
+import { useParams, Link, useNavigate, useLocation } from 'react-router-dom';
 import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import InvoiceReceiptModal from '../components/InvoiceReceiptModal';
 
 export default function TransactionDetailPage() {
   const { orderNumber } = useParams();
+  const location = useLocation();
   const navigate = useNavigate();
   const { refreshSubscription, currentUser } = useAuth();
 
-  const [order, setOrder] = useState(null);
-  const [loading, setLoading] = useState(true);
+  const initialOrder = location.state?.orderData || null;
+  const [order, setOrder] = useState(initialOrder);
+  const [orderList, setOrderList] = useState([]);
+  const [loading, setLoading] = useState(Boolean(orderNumber ? !initialOrder : currentUser?.id));
   const [errorMsg, setErrorMsg] = useState('');
 
   // State Upload Bukti Transfer
@@ -25,27 +28,49 @@ export default function TransactionDetailPage() {
   const [showReceiptModal, setShowReceiptModal] = useState(false);
 
   const fetchOrderData = () => {
-    if (!orderNumber) return;
-    api.getOrderById(orderNumber)
-      .then(res => {
-        if (res.success && res.data) {
-          setOrder(res.data);
-          if (res.data.status === 'Paid' || res.data.tracking_status === 'lunas') {
-            try {
-              refreshSubscription();
-            } catch (e) {}
+    if (orderNumber) {
+      if (!initialOrder) setLoading(true);
+      api.getOrderById(orderNumber)
+        .then(res => {
+          if (res.success && res.data) {
+            setOrder(res.data);
+            if (res.data.status === 'Paid' || res.data.tracking_status === 'lunas') {
+              try {
+                refreshSubscription();
+              } catch (e) {}
+            }
           }
-        }
-      })
-      .catch(err => {
-        console.warn('Could not fetch single order:', err.message);
-      })
-      .finally(() => setLoading(false));
+        })
+        .catch(err => {
+          console.warn('Could not fetch single order:', err.message);
+        })
+        .finally(() => setLoading(false));
+      return;
+    }
+
+    if (currentUser?.id) {
+      setLoading(true);
+      api.getOrders(currentUser.id)
+        .then(res => {
+          if (res.success && Array.isArray(res.data)) {
+            setOrderList(res.data);
+            if (res.data.length > 0) {
+              setOrder(res.data[0]);
+            }
+          }
+        })
+        .catch(err => {
+          console.warn('Could not fetch user orders:', err.message);
+        })
+        .finally(() => setLoading(false));
+    } else {
+      setLoading(false);
+    }
   };
 
   useEffect(() => {
     fetchOrderData();
-  }, [orderNumber]);
+  }, [orderNumber, currentUser?.id]);
 
   // Polling status otomatis setiap 8 detik jika status masih 'menunggu_verifikasi'
   useEffect(() => {
@@ -107,7 +132,7 @@ export default function TransactionDetailPage() {
     setTimeout(() => setCopiedText(false), 2500);
   };
 
-  const amountNum = order ? parseFloat(order.total_amount) : 98000;
+  const amountNum = order ? parseFloat(order.total_amount || 0) : 0;
   const trackingStatus = order?.tracking_status || (order?.status === 'Paid' ? 'lunas' : 'menunggu_pembayaran');
   const isMidtrans = order?.payment_method === 'midtrans' || order?.payment_method === 'Midtrans Gateway';
   const isQrisStatic = order?.payment_method === 'qris_static';
@@ -162,6 +187,56 @@ export default function TransactionDetailPage() {
       </header>
 
       <main className="py-8 pb-20 px-6 md:px-12 max-w-5xl mx-auto space-y-6">
+        {loading && !order ? (
+          <div className="py-20 bg-white rounded-3xl border border-slate-200 text-center space-y-3 shadow-xs">
+            <div className="w-10 h-10 border-4 border-primary border-t-transparent rounded-full animate-spin mx-auto"></div>
+            <p className="text-xs font-bold text-slate-500">Memuat rincian transaksi...</p>
+          </div>
+        ) : !order ? (
+          <div className="py-16 px-6 bg-white rounded-3xl border border-slate-200 text-center space-y-4 shadow-xs max-w-lg mx-auto">
+            <span className="material-symbols-outlined text-4xl text-slate-400">receipt_long</span>
+            <h2 className="text-lg font-extrabold text-slate-900">Belum Ada Transaksi Dipilih</h2>
+            <p className="text-xs text-slate-500">
+              {currentUser
+                ? 'Anda belum memiliki riwayat transaksi langganan di akun ini.'
+                : 'Silakan masuk ke akun Anda atau pilih paket langganan terlebih dahulu.'}
+            </p>
+            <div className="flex flex-wrap justify-center gap-3 pt-2">
+              <Link
+                to={currentUser ? "/pricing?mode=workspace" : "/pricing"}
+                className="px-5 py-2.5 bg-gradient-primary text-white rounded-xl text-xs font-bold shadow-sm"
+              >
+                Lihat Paket Langganan
+              </Link>
+              <Link
+                to={currentUser ? "/profile" : "/login"}
+                className="px-5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold"
+              >
+                {currentUser ? 'Ke Profil Saya' : 'Masuk Akun'}
+              </Link>
+            </div>
+          </div>
+        ) : (
+        <>
+        {!orderNumber && orderList.length > 1 && (
+          <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-xs flex flex-wrap items-center justify-between gap-3">
+            <span className="text-xs font-bold text-slate-600">Pilih Riwayat Pesanan Anda:</span>
+            <select
+              value={order.order_number}
+              onChange={(e) => {
+                const picked = orderList.find((o) => o.order_number === e.target.value);
+                if (picked) setOrder(picked);
+              }}
+              className="text-xs font-bold text-slate-800 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 cursor-pointer"
+            >
+              {orderList.map((o) => (
+                <option key={o.id} value={o.order_number}>
+                  #{o.order_number} — {o.plan_name || 'Paket'} (Rp {parseFloat(o.total_amount || 0).toLocaleString('id-ID')})
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
         
         {/* ======================================================== */}
         {/* TIMELINE STATUS TRACKING REAL-TIME                       */}
@@ -649,6 +724,8 @@ export default function TransactionDetailPage() {
           </div>
 
         </div>
+        </>
+        )}
       </main>
 
       {/* Modal Zoom Gambar Bukti Transfer */}

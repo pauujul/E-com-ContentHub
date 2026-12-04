@@ -156,6 +156,11 @@ export const api = {
     return res.data;
   },
 
+  createMidtransTransaction: async (orderId) => {
+    const res = await apiClient.post('/payment/midtrans/create', { order_id: orderId });
+    return res.data;
+  },
+
   uploadPaymentProof: async (id, file) => {
     const formData = new FormData();
     formData.append('proof', file);

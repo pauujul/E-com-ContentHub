@@ -11,7 +11,7 @@ const defaultPlans = [
     name: 'ContentHub Free',
     description: 'Paket awal tanpa biaya untuk UMKM yang baru mulai merencanakan dan menjadwalkan konten media sosial.',
     price: '0.00',
-    billing_cycle: 'Free',
+    billing_cycle: 'Gratis Selamanya',
     badge: 'Akses Gratis',
     is_hero: false,
     features: [
@@ -25,9 +25,9 @@ const defaultPlans = [
   {
     id: 2,
     sku: 'CH-PRO-3M',
-    name: 'ContentHub Pro',
+    name: 'ContentHub Plus',
     description: 'Solusi paling praktis dan terlaris bagi pelaku UMKM yang membutuhkan kalender interaktif drag-and-drop dan puluhan template Canva siap pakai.',
-    price: '199000.00',
+    price: '60000.00',
     billing_cycle: '3 Bulan',
     badge: 'Paling Sesuai untuk UMKM',
     is_hero: true,
@@ -44,9 +44,9 @@ const defaultPlans = [
   {
     id: 3,
     sku: 'CH-PRO-Y',
-    name: 'ContentHub Plus',
+    name: 'ContentHub Pro',
     description: 'Paket komprehensif tahunan untuk UMKM berkembang dengan frekuensi konten tinggi, multi-admin, dan analitik jadwal posting.',
-    price: '898000.00',
+    price: '360000.00',
     billing_cycle: 'Tahunan',
     badge: 'Paling Hemat',
     is_hero: false,

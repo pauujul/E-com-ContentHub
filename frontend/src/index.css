@@ -43,10 +43,19 @@ a:active {
   box-shadow: none !important;
 }
 
-/* Sembunyikan Watermark / Pita TEST Kuning Midtrans Sandbox */
+/* Sembunyikan Watermark / Pita TEST Kuning Midtrans Sandbox & pastikan overlay penuh viewport */
 #snap-midtrans,
 iframe[name^="popup_"],
 iframe[src*="midtrans.com"] {
+  position: fixed !important;
+  top: 0 !important;
+  left: 0 !important;
+  width: 100vw !important;
+  height: 100dvh !important;
+  min-height: 100vh !important;
+  max-width: none !important;
+  max-height: none !important;
+  z-index: 999999 !important;
   clip-path: polygon(0 0, calc(100% - 150px) 0, 100% 150px, 100% 100%, 0 100%) !important;
   -webkit-clip-path: polygon(0 0, calc(100% - 150px) 0, 100% 150px, 100% 100%, 0 100%) !important;
 }

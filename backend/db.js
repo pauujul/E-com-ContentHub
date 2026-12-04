@@ -76,8 +76,8 @@ const initialSeedData = {
       name: 'ContentHub Free',
       description: 'Paket awal tanpa biaya untuk UMKM yang baru mulai merencanakan dan menjadwalkan konten media sosial.',
       price: '0.00',
-      billing_cycle: 'Free',
-      features: ['Maksimal 3 Agenda Konten / Minggu', 'Template Library Basic (Free)', '1 Akun Media Sosial', 'Export Kalender ke Gambar', 'Komunitas UMKM'],
+      billing_cycle: 'Gratis Selamanya',
+      features: ['Maksimal 3 Agenda Konten / Minggu', 'Template Library Basic (Free)', '1 Akun Media Sosial', 'Export Jadwal ke Format Gambar', 'Akses Komunitas Komersial UMKM'],
       badge: 'Akses Gratis',
       is_hero: false,
       is_active: true,
@@ -86,9 +86,9 @@ const initialSeedData = {
     {
       id: 2,
       sku: 'CH-PRO-3M',
-      name: 'ContentHub Pro',
+      name: 'ContentHub Plus',
       description: 'Solusi paling praktis dan terlaris bagi pelaku UMKM yang membutuhkan kalender interaktif drag-and-drop dan puluhan template Canva siap pakai.',
-      price: '199000.00',
+      price: '60000.00',
       billing_cycle: '3 Bulan',
       features: [
         'Semua Fitur Paket Trial Free',
@@ -106,11 +106,11 @@ const initialSeedData = {
     },
     {
       id: 3,
-      sku: 'CH-PLUS-1Y',
-      name: 'ContentHub Plus',
+      sku: 'CH-PRO-Y',
+      name: 'ContentHub Pro',
       description: 'Paket komprehensif tahunan untuk UMKM berkembang dengan frekuensi konten tinggi, multi-admin, dan analitik jadwal posting.',
-      price: '699000.00',
-      billing_cycle: '1 Tahun',
+      price: '360000.00',
+      billing_cycle: 'Tahunan',
       features: [
         'Semua Fitur Starter Bulanan',
         'Akses 200+ Template Premium Canva',
@@ -121,26 +121,6 @@ const initialSeedData = {
         'Hemat 24% Dibandingkan Bayar Bulanan',
       ],
       badge: 'Paling Hemat',
-      is_hero: false,
-      is_active: true,
-      created_at: new Date('2026-10-01T08:00:00Z').toISOString(),
-    },
-    {
-      id: 4,
-      sku: 'CH-ENT-Y',
-      name: 'ContentHub Enterprise',
-      description: 'Solusi korporasi dan multi-cabang UMKM dengan kebutuhan kustomisasi aset, tim kreatif terdedikasi, dan SLA dukungan 24/7.',
-      price: '2499000.00',
-      billing_cycle: 'Tahunan',
-      features: [
-        'Semua Fitur Paket Pro Tahunan',
-        'Integrasi White-Label Brand Perusahaan',
-        'Dedicated Account Manager & Creative Strategist',
-        'Custom Template Design Khusus Brand Anda',
-        'API Access untuk Export & Penjadwalan Otomatis',
-        'SLA Dukungan 24/7 & Pelatihan Tim Privat',
-      ],
-      badge: 'Solusi Skala Besar',
       is_hero: false,
       is_active: true,
       created_at: new Date('2026-10-01T08:00:00Z').toISOString(),
@@ -766,11 +746,7 @@ function executeLocalQuery(text, params = []) {
       const found = localData.subscription_plans.filter((p) => p.id === id);
       return { rows: found };
     }
-    let plans = [...localData.subscription_plans];
-    if (upper.includes('IS_ACTIVE = TRUE')) {
-      plans = plans.filter((p) => p.is_active !== false && p.sku !== 'CH-ENT-Y');
-    }
-    return { rows: plans.sort((a, b) => parseFloat(a.price) - parseFloat(b.price)) };
+    return { rows: [...localData.subscription_plans].sort((a, b) => parseFloat(a.price) - parseFloat(b.price)) };
   }
 
   // ORDERS
@@ -832,16 +808,6 @@ function executeLocalQuery(text, params = []) {
       };
     });
     return { rows: mapped.sort((a, b) => new Date(b.created_at) - new Date(a.created_at)) };
-  }
-
-  // HERO SLIDES
-  if (upper.includes('FROM HERO_SLIDES')) {
-    if (!localData.hero_slides) localData.hero_slides = [];
-    if (upper.includes('WHERE IS_ACTIVE = TRUE')) {
-      const active = localData.hero_slides.filter((s) => s.is_active === true);
-      return { rows: active.sort((a, b) => (a.order_index || 0) - (b.order_index || 0) || a.id - b.id) };
-    }
-    return { rows: localData.hero_slides.sort((a, b) => (a.order_index || 0) - (b.order_index || 0) || a.id - b.id) };
   }
 
   // ORDER ITEMS

@@ -804,7 +804,7 @@ export default function UserProfilePage() {
                       <span className="text-[10px] font-extrabold uppercase text-slate-400">Total Biaya Paket</span>
                       <p className="text-sm font-extrabold text-primary">
                         {activeSubscription?.status === 'Paid'
-                          ? formatRupiah(activeSubscription.total_amount || 98000)
+                          ? formatRupiah(activeSubscription.total_amount ?? 0)
                           : 'Rp 0 (Gratis)'}
                       </p>
                       <p className="text-[11px] text-slate-500">Termasuk pajak & biaya admin</p>

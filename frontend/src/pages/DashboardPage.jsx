@@ -43,9 +43,9 @@ export default function DashboardPage() {
   const activePlan = activeSubscription?.status === 'Paid'
     ? activeSubscription
     : (userOrders.find((o) => o.status === 'Paid') || activeSubscription || {
-        plan_name: 'ContentHub Starter',
-        billing_cycle: 'Bulanan',
-        status: 'Paid',
+        plan_name: 'ContentHub Free',
+        billing_cycle: 'Gratis',
+        status: 'Free',
       });
 
   // Perhitungan Konsistensi Posting Dinamis per Akun Pengguna
@@ -391,7 +391,7 @@ export default function DashboardPage() {
 
                 <Link to="/pricing?mode=workspace" className="flex items-center gap-3 p-3 rounded-xl hover:bg-surface-container-low transition-colors text-sm font-semibold text-on-surface">
                   <span className="material-symbols-outlined text-green-600">credit_card</span>
-                  <span>Paket Hero Rp98rb & Invoice</span>
+                  <span>Paket Langganan &amp; Invoice</span>
                 </Link>
               </div>
             </div>

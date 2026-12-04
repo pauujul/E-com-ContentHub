@@ -1,14 +1,16 @@
 import React, { useState, useEffect } from 'react';
-import { useParams, Link, useNavigate } from 'react-router-dom';
+import { useParams, Link, useLocation } from 'react-router-dom';
 import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import InvoiceReceiptModal from '../components/InvoiceReceiptModal';
 
 export default function PaymentConfirmationPage() {
   const { orderNumber } = useParams();
-  const navigate = useNavigate();
-  const { refreshSubscription } = useAuth();
-  const [order, setOrder] = useState(null);
+  const location = useLocation();
+  const { currentUser, refreshSubscription } = useAuth();
+  const initialOrder = location.state?.orderData || null;
+  const [order, setOrder] = useState(initialOrder);
+  const [loading, setLoading] = useState(Boolean(orderNumber && !initialOrder));
   const [showReceipt, setShowReceipt] = useState(false);
 
   useEffect(() => {
@@ -19,6 +21,7 @@ export default function PaymentConfirmationPage() {
 
   useEffect(() => {
     if (orderNumber) {
+      if (!initialOrder) setLoading(true);
       api.getOrderById(orderNumber)
         .then(res => {
           if (res.success && res.data) {
@@ -30,9 +33,21 @@ export default function PaymentConfirmationPage() {
         })
         .catch(err => {
           console.warn('Could not fetch confirmed order details:', err);
-        });
+        })
+        .finally(() => setLoading(false));
+    } else if (currentUser?.id && !initialOrder) {
+      setLoading(true);
+      api.getOrders(currentUser.id)
+        .then(res => {
+          if (res.success && Array.isArray(res.data)) {
+            const latestPaid = res.data.find((o) => o.status === 'Paid') || res.data[0];
+            if (latestPaid) setOrder(latestPaid);
+          }
+        })
+        .catch(() => {})
+        .finally(() => setLoading(false));
     }
-  }, [orderNumber]);
+  }, [orderNumber, currentUser?.id]);
 
   return (
     <div className="min-h-screen bg-surface text-on-surface flex flex-col justify-between">
@@ -75,13 +90,37 @@ export default function PaymentConfirmationPage() {
           </div>
 
           {/* Order Summary Card */}
+          {loading ? (
+            <div className="bg-surface-container-lowest rounded-3xl shadow-lg border border-outline-variant/15 p-12 text-center space-y-3">
+              <div className="w-8 h-8 border-4 border-primary border-t-transparent rounded-full animate-spin mx-auto"></div>
+              <p className="text-xs font-bold text-slate-500">Memuat rincian konfirmasi pembayaran...</p>
+            </div>
+          ) : !order ? (
+            <div className="bg-surface-container-lowest rounded-3xl shadow-lg border border-outline-variant/15 p-8 text-center space-y-4">
+              <p className="text-sm font-bold text-slate-700">Rincian transaksi belum dipilih atau tidak ditemukan.</p>
+              <div className="flex flex-wrap justify-center gap-3">
+                <Link
+                  to="/transactions"
+                  className="px-5 py-2.5 bg-gradient-primary text-white font-bold rounded-xl text-xs shadow-md"
+                >
+                  Lihat Riwayat Transaksi
+                </Link>
+                <Link
+                  to="/dashboard"
+                  className="px-5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-xl text-xs"
+                >
+                  Ke Dashboard
+                </Link>
+              </div>
+            </div>
+          ) : (
           <div className="bg-surface-container-lowest rounded-3xl shadow-lg border border-outline-variant/15 overflow-hidden text-left">
             <div className="bg-surface-container-low px-8 py-4 flex justify-between items-center border-b border-outline-variant/15">
               <span className="text-xs font-bold font-mono uppercase text-outline">
-                Order ID: {order?.order_number || orderNumber || 'CH-882910'}
+                Order ID: {order.order_number || orderNumber}
               </span>
               <span className="text-xs font-bold uppercase tracking-wider text-green-700 bg-green-100 px-3 py-0.5 rounded-full">
-                Lunas (Paid)
+                {order.status === 'Paid' ? 'Lunas (Paid)' : order.status || 'Diproses'}
               </span>
             </div>
 
@@ -89,13 +128,13 @@ export default function PaymentConfirmationPage() {
               <div className="flex items-start justify-between">
                 <div>
                   <h2 className="text-xl font-bold text-on-surface">
-                    {order?.plan_name || 'ContentHub Starter (Hero Plan)'}
+                    {order.plan_name || 'Paket Langganan ContentHub'}
                   </h2>
-                  <p className="text-xs text-on-surface-variant">Siklus: {order?.billing_cycle || 'Bulanan'}</p>
+                  <p className="text-xs text-on-surface-variant">Siklus: {order.billing_cycle || '-'}</p>
                 </div>
                 <div className="text-right">
                   <p className="text-2xl font-extrabold text-primary">
-                    Rp {order?.total_amount ? parseFloat(order.total_amount).toLocaleString('id-ID') : '98.000'}
+                    Rp {parseFloat(order.total_amount || 0).toLocaleString('id-ID')}
                   </p>
                   <p className="text-[10px] text-green-600 font-bold">Terverifikasi Otomatis</p>
                 </div>
@@ -106,15 +145,15 @@ export default function PaymentConfirmationPage() {
                 <div className="bg-surface-container-low p-4 rounded-2xl border border-outline-variant/15">
                   <span className="text-[10px] font-bold uppercase text-outline block mb-1">Status Lisensi</span>
                   <p className="text-xs font-bold text-on-surface">Aktif Penuh</p>
-                  <p className="text-[10px] text-on-surface-variant">Akses Kalender & Canva Terbuka</p>
+                  <p className="text-[10px] text-on-surface-variant">Akses Kalender &amp; Canva Terbuka</p>
                 </div>
 
                 <div className="bg-surface-container-low p-4 rounded-2xl border border-outline-variant/15">
                   <span className="text-[10px] font-bold uppercase text-outline block mb-1">Metode Pembayaran</span>
                   <p className="text-xs font-bold text-on-surface">
-                    {order?.payment_channel || 'BCA Virtual Account'}
+                    {order.payment_channel || order.payment_method || 'Midtrans Payment Gateway'}
                   </p>
-                  <p className="text-[10px] text-on-surface-variant">Transaksi Sah & Resmi</p>
+                  <p className="text-[10px] text-on-surface-variant">Transaksi Sah &amp; Resmi</p>
                 </div>
               </div>
 
@@ -146,6 +185,7 @@ export default function PaymentConfirmationPage() {
               </div>
             </div>
           </div>
+          )}
         </div>
       </main>
 

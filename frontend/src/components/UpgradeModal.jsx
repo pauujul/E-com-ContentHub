@@ -17,6 +17,16 @@ export default function UpgradeModal({ isOpen, onClose, config, setStep }) {
   const [isProcessing, setIsProcessing] = useState(false);
   const [paymentError, setPaymentError] = useState('');
 
+  useEffect(() => {
+    return () => {
+      try {
+        if (typeof window !== 'undefined' && window.snap && typeof window.snap.hide === 'function') {
+          window.snap.hide();
+        }
+      } catch (_) {}
+    };
+  }, []);
+
   const handleChoosePlan = (plan) => {
     if (parseFloat(plan.price) === 0) {
       alert('Anda saat ini sudah aktif pada Paket Free.');
@@ -28,7 +38,7 @@ export default function UpgradeModal({ isOpen, onClose, config, setStep }) {
   };
 
   const handleProcessCheckout = async () => {
-    if (!activePlan) return;
+    if (!activePlan || isProcessing) return;
     setIsProcessing(true);
     setPaymentError('');
 
@@ -58,22 +68,20 @@ export default function UpgradeModal({ isOpen, onClose, config, setStep }) {
       // KANAL 2 & 3 (MANUAL): Navigasi ke halaman detail tagihan & upload bukti transfer
       if (selectedChannel === 'qris_static' || selectedChannel === 'bank_transfer') {
         onClose();
-        navigate(`/transactions/${orderNumber}`);
+        navigate(`/transactions/${orderNumber}`, {
+          state: {
+            orderData: {
+              ...createRes.data.order,
+              plan_name: activePlan.name,
+              billing_cycle: activePlan.billing_cycle,
+            },
+          },
+        });
         return;
       }
 
       // 2. Dapatkan token Snap dari Midtrans backend (KANAL 1 OTOMATIS)
-      const backendUrl = import.meta.env.VITE_API_URL
-        ? import.meta.env.VITE_API_URL.replace(/\/api\/?$/, '')
-        : 'http://localhost:5000';
-
-      const midtransRes = await fetch(`${backendUrl}/api/payment/midtrans/create`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ order_id: orderNumber }),
-      });
-
-      const midtransData = await midtransRes.json();
+      const midtransData = await api.createMidtransTransaction(orderNumber);
 
       if (!midtransData.success || !midtransData.token) {
         throw new Error(midtransData.message || 'Gagal membuat transaksi Midtrans');
@@ -85,13 +93,9 @@ export default function UpgradeModal({ isOpen, onClose, config, setStep }) {
 
       // 3. Tampilkan popup interaktif resmi Midtrans Snap
       window.snap.pay(midtransData.token, {
-        onSuccess: async function (res) {
+        onSuccess: async function () {
           try {
-            await fetch(`${backendUrl}/api/orders/${orderNumber}/status`, {
-              method: 'PATCH',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ status: 'Paid' }),
-            });
+            await api.updateOrderStatus(orderNumber, 'Paid');
           } catch (e) {
             console.warn('Gagal update status pesanan manual:', e);
           }

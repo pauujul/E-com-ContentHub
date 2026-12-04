@@ -1,8 +1,10 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
+import { useLocation } from 'react-router-dom';
 
 const CartContext = createContext();
 
 export function CartProvider({ children }) {
+  const location = useLocation();
   const [cartItems, setCartItems] = useState(() => {
     try {
       const saved = localStorage.getItem('contenthub_cart');
@@ -14,6 +16,11 @@ export function CartProvider({ children }) {
   });
 
   const [isCartOpen, setIsCartOpen] = useState(false);
+
+  // Tutup drawer keranjang otomatis saat navigasi halaman agar tidak menumpuk di checkout
+  useEffect(() => {
+    setIsCartOpen(false);
+  }, [location.pathname]);
 
   useEffect(() => {
     try {

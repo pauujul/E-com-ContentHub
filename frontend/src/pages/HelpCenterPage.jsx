@@ -30,7 +30,7 @@ export default function HelpCenterPage() {
       a: 'Saat Anda melihat preview template di menu Templates, klik tombol "Buka di Canva". Sistem akan mengarahkan Anda langsung ke editor Canva untuk menyesuaikan desain. Desain tersinkronisasi otomatis dengan slot waktu posting di ContentHub.',
     },
     {
-      q: 'Metode pembayaran apa saja yang didukung untuk Paket Hero Rp98k?',
+      q: 'Metode pembayaran apa saja yang didukung untuk paket langganan ContentHub?',
       a: 'Kami mendukung transfer Virtual Account otomatis (BCA, Mandiri, BRI), E-Wallet (GoPay, OVO, DANA), QRIS Nasional, serta verifikasi otomatis 24/7 yang terverifikasi instan.',
     },
     {

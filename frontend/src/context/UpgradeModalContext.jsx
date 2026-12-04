@@ -1,10 +1,17 @@
-import React, { createContext, useContext, useState, useCallback } from 'react';
+import React, { createContext, useContext, useState, useCallback, useEffect } from 'react';
+import { useLocation } from 'react-router-dom';
 import UpgradeModal from '../components/UpgradeModal';
 
 const UpgradeModalContext = createContext(null);
 
 export function UpgradeModalProvider({ children }) {
+  const location = useLocation();
   const [isOpen, setIsOpen] = useState(false);
+
+  // Tutup modal otomatis saat berpindah halaman agar tidak menumpuk di atas halaman checkout
+  useEffect(() => {
+    setIsOpen(false);
+  }, [location.pathname]);
   const [modalConfig, setModalConfig] = useState({
     step: 'limit', // 'limit' | 'pricing' | 'checkout' | 'success'
     reason: 'agenda_limit', // 'agenda_limit' | 'drag_drop' | 'premium_template' | 'notification'

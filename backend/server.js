@@ -1808,10 +1808,14 @@ app.get('/api/orders/:id', async (req, res) => {
     const isNumeric = /^\d+$/.test(id);
     const query = `
       SELECT o.*, u.name AS customer_name, u.email AS customer_email, u.phone AS customer_phone,
-             sp.id AS plan_id, sp.name AS plan_name, sp.sku AS plan_sku, sp.price AS plan_price, sp.billing_cycle, sp.features
+             COALESCE(sp.id, o.plan_id) AS plan_id,
+             COALESCE(sp.name, 'Paket Langganan ContentHub') AS plan_name,
+             sp.sku AS plan_sku, sp.price AS plan_price,
+             COALESCE(sp.billing_cycle, '1 Siklus') AS billing_cycle,
+             sp.features
       FROM orders o
-      JOIN users u ON o.user_id = u.id
-      JOIN subscription_plans sp ON o.plan_id = sp.id
+      LEFT JOIN users u ON o.user_id = u.id
+      LEFT JOIN subscription_plans sp ON o.plan_id = sp.id
       WHERE ${isNumeric ? 'o.id = $1 OR o.order_number = $1' : 'o.order_number = $1'}
     `;
     const orderRes = await db.query(query, [id]);

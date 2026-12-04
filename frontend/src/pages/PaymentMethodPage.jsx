@@ -7,7 +7,7 @@ import { useAuth } from '../context/AuthContext';
 export default function PaymentMethodPage() {
   const { planId } = useParams();
   const navigate = useNavigate();
-  const { currentUser } = useAuth();
+  const { currentUser, refreshSubscription } = useAuth();
 
   const [plan, setPlan] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -19,13 +19,17 @@ export default function PaymentMethodPage() {
   // Bank Pendamping untuk Transfer Manual: 'BCA' | 'BRI'
   const [selectedBank, setSelectedBank] = useState('BCA');
 
-  useEffect(() => {
+  const loadPlanDetails = () => {
+    setLoading(true);
+    setErrorMsg('');
     api.getProducts()
       .then(res => {
-        if (res.success && res.data) {
+        if (res.success && Array.isArray(res.data) && res.data.length > 0) {
           const targetId = planId ? parseInt(planId, 10) : 2;
           const matched = res.data.find(p => p.id === targetId) || res.data[1] || res.data[0];
           setPlan(matched);
+        } else {
+          setErrorMsg('Paket langganan tidak ditemukan.');
         }
       })
       .catch(err => {
@@ -33,10 +37,24 @@ export default function PaymentMethodPage() {
         setErrorMsg('Gagal memuat detail paket langganan.');
       })
       .finally(() => setLoading(false));
+  };
+
+  useEffect(() => {
+    loadPlanDetails();
   }, [planId]);
 
+  useEffect(() => {
+    return () => {
+      try {
+        if (typeof window !== 'undefined' && window.snap && typeof window.snap.hide === 'function') {
+          window.snap.hide();
+        }
+      } catch (_) {}
+    };
+  }, []);
+
   const handleCheckout = async () => {
-    if (!plan) return;
+    if (!plan || submitting) return;
     setSubmitting(true);
     setErrorMsg('');
 
@@ -58,55 +76,57 @@ export default function PaymentMethodPage() {
       const result = await api.createOrder(orderPayload);
       
       if (result.success && result.data?.order) {
-        const orderNumber = result.data.order.order_number;
+        const createdOrder = result.data.order;
+        const orderNumber = createdOrder.order_number;
+        const orderSummaryState = {
+          ...createdOrder,
+          plan_name: plan.name,
+          billing_cycle: plan.billing_cycle,
+        };
         
         if (parseFloat(plan.price) === 0) {
-          navigate(`/payment-confirmation/${orderNumber}`);
+          navigate(`/payment-confirmation/${orderNumber}`, { state: { orderData: orderSummaryState } });
           return;
         }
 
         // KANAL 2 & 3 (MANUAL): Langsung navigasi ke halaman instruksi & upload bukti transfer
         if (selectedChannel === 'qris_static' || selectedChannel === 'bank_transfer') {
-          navigate(`/transactions/${orderNumber}`);
+          navigate(`/transactions/${orderNumber}`, { state: { orderData: orderSummaryState } });
           return;
         }
 
         // KANAL 1 (OTOMATIS): Buka Midtrans Snap Popup
         try {
-          const backendUrl = import.meta.env.VITE_API_URL 
-            ? import.meta.env.VITE_API_URL.replace(/\/api\/?$/, '') 
-            : 'http://localhost:5000';
+          const midtransData = await api.createMidtransTransaction(orderNumber);
 
-          const midtransRes = await fetch(`${backendUrl}/api/payment/midtrans/create`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ order_id: orderNumber })
-          });
-          
-          const midtransData = await midtransRes.json();
-
-          if (midtransData.success) {
+          if (midtransData.success && midtransData.token) {
             if (typeof window.snap === 'undefined') {
               throw new Error("Script Midtrans tidak termuat (window.snap is undefined). Pastikan tidak ada AdBlocker aktif di browser Anda.");
             }
 
             window.snap.pay(midtransData.token, {
-              onSuccess: async function(res) {
+              onSuccess: async function() {
                 try {
-                  await fetch(`${backendUrl}/api/orders/${orderNumber}/status`, {
-                    method: 'PATCH',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ status: 'Paid' })
-                  });
+                  await api.updateOrderStatus(orderNumber, 'Paid');
+                  await refreshSubscription?.(currentUser?.id);
                 } catch (e) {
                   console.warn('Gagal update status manual:', e);
                 }
-                navigate(`/payment-confirmation/${orderNumber}`);
+                navigate(`/payment-confirmation/${orderNumber}`, {
+                  state: {
+                    orderData: {
+                      ...orderSummaryState,
+                      status: 'Paid',
+                      tracking_status: 'lunas',
+                      paid_at: new Date().toISOString(),
+                    },
+                  },
+                });
               },
-              onPending: function(res) {
-                navigate(`/transactions/${orderNumber}`);
+              onPending: function() {
+                navigate(`/transactions/${orderNumber}`, { state: { orderData: orderSummaryState } });
               },
-              onError: function(res) {
+              onError: function() {
                 setErrorMsg('Pembayaran tidak berhasil diproses oleh Midtrans.');
                 setSubmitting(false);
               },
@@ -120,7 +140,8 @@ export default function PaymentMethodPage() {
           }
         } catch (midtransErr) {
           console.error("Midtrans Error:", midtransErr);
-          setErrorMsg("Gagal memuat Midtrans: " + midtransErr.message);
+          const errMessage = midtransErr?.response?.data?.message || midtransErr.message;
+          setErrorMsg("Gagal memuat Midtrans: " + errMessage);
           setSubmitting(false);
           return; 
         }
@@ -129,12 +150,12 @@ export default function PaymentMethodPage() {
       }
     } catch (err) {
       console.error('Checkout error:', err);
-      setErrorMsg(err.message || 'Terjadi kesalahan saat memproses pesanan.');
+      setErrorMsg(err?.response?.data?.message || err.message || 'Terjadi kesalahan saat memproses pesanan.');
       setSubmitting(false); 
     } 
   };
 
-  const planPriceNum = plan ? parseFloat(plan.price) : 98000;
+  const planPriceNum = plan ? parseFloat(plan.price) : 0;
   const isFree = planPriceNum === 0;
 
   return (
@@ -207,14 +228,43 @@ export default function PaymentMethodPage() {
         </div>
 
         {/* Global Error Banner */}
-        {errorMsg && (
+        {errorMsg && plan && (
           <div className="mb-6 p-4 rounded-2xl bg-red-50 border border-red-200 text-red-700 text-xs flex items-center gap-3">
             <span className="material-symbols-outlined text-lg">error</span>
             <span>{errorMsg}</span>
           </div>
         )}
 
-        {/* Layout 2 Kolom: Kiri (3 Kanal Pembayaran) & Kanan (Ringkasan Tagihan) */}
+        {loading ? (
+          <div className="py-20 bg-white rounded-3xl border border-slate-200 text-center space-y-3 shadow-xs">
+            <div className="w-10 h-10 border-4 border-primary border-t-transparent rounded-full animate-spin mx-auto"></div>
+            <p className="text-xs font-bold text-slate-500">Memuat rincian paket &amp; tagihan...</p>
+          </div>
+        ) : !plan ? (
+          <div className="py-16 px-6 bg-white rounded-3xl border border-slate-200 text-center space-y-4 shadow-xs max-w-lg mx-auto">
+            <span className="material-symbols-outlined text-4xl text-red-500">error</span>
+            <h2 className="text-lg font-extrabold text-slate-900">Paket Langganan Tidak Tersedia</h2>
+            <p className="text-xs text-slate-500">
+              {errorMsg || 'Detail paket tidak berhasil dimuat dari server. Silakan coba muat ulang.'}
+            </p>
+            <div className="flex items-center justify-center gap-3 pt-2">
+              <button
+                type="button"
+                onClick={loadPlanDetails}
+                className="px-5 py-2.5 bg-gradient-primary text-white rounded-xl text-xs font-bold shadow-sm cursor-pointer"
+              >
+                Coba Muat Ulang
+              </button>
+              <Link
+                to={currentUser ? "/pricing?mode=workspace" : "/pricing"}
+                className="px-5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold"
+              >
+                Pilih Paket
+              </Link>
+            </div>
+          </div>
+        ) : (
+        /* Layout 2 Kolom: Kiri (3 Kanal Pembayaran) & Kanan (Ringkasan Tagihan) */
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
           
           {/* Sisi Kiri: 3 Kanal Pembayaran */}
@@ -442,7 +492,7 @@ export default function PaymentMethodPage() {
 
           {/* Sisi Kanan: Ringkasan Pemesanan & Tombol Checkout */}
           <aside className="lg:col-span-4">
-            <div className="sticky top-24 bg-surface-container-low p-6 md:p-8 rounded-3xl border border-outline-variant/15 shadow-sm space-y-6">
+            <div className="sticky top-24 z-10 bg-surface-container-low p-6 md:p-8 rounded-3xl border border-outline-variant/15 shadow-sm space-y-6">
               <h3 className="text-lg font-extrabold text-on-surface">Ringkasan Pemesanan</h3>
 
               <div className="flex items-start gap-3.5 p-4 bg-white rounded-2xl border border-outline-variant/15">
@@ -525,6 +575,7 @@ export default function PaymentMethodPage() {
           </aside>
 
         </div>
+        )}
       </main>
     </div>
   );
