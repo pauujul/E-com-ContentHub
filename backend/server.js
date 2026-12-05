@@ -93,7 +93,7 @@ function generateEmailHtml({ title, subtitle = '', name = '', bodyContent, otpCo
   <table width="100%" cellpadding="0" cellspacing="0" style="background-color: #f1f5f9; padding: 36px 12px;">
     <tr>
       <td align="center">
-        <table width="100%" max-width="580" cellpadding="0" cellspacing="0" style="max-width: 580px; background-color: #ffffff; border-radius: 20px; overflow: hidden; box-shadow: 0 10px 25px -5px rgba(0,0,0,0.06), 0 8px 10px -6px rgba(0,0,0,0.04); border: 1px solid #e2e8f0;">
+        <table width="100%" cellpadding="0" cellspacing="0" style="max-width: 580px; width: 100%; background-color: #ffffff; border-radius: 20px; overflow: hidden; box-shadow: 0 10px 25px -5px rgba(0,0,0,0.06), 0 8px 10px -6px rgba(0,0,0,0.04); border: 1px solid #e2e8f0;">
           <!-- Header Branding dengan Logo Resmi ContentHub -->
           <tr>
             <td style="background: linear-gradient(135deg, #022467 0%, #005da7 60%, #0284c7 100%); padding: 28px 32px;">
@@ -145,7 +145,7 @@ function generateEmailHtml({ title, subtitle = '', name = '', bodyContent, otpCo
           <tr>
             <td style="background-color: #f8fafc; padding: 20px 36px; text-align: center; border-top: 1px solid #e2e8f0;">
               <p style="font-size: 11px; color: #94a3b8; margin: 0; line-height: 1.5;">
-                © 2024-2026 ContentHub by Amigos Team. Email dikirim secara otomatis via Google Gmail SMTP Resmi.
+                © 2024-2026 ContentHub by Amigos Team. Dikirim otomatis oleh sistem notifikasi ContentHub.
               </p>
             </td>
           </tr>
@@ -263,57 +263,84 @@ async function resolveSmtpConfig() {
   return null;
 }
 
+function createMailTransporter(smtpConfig, { pool = false } = {}) {
+  const isGmail = String(smtpConfig.host || '').toLowerCase().includes('gmail.com');
+  const transportBase = isGmail
+    ? {
+        service: 'gmail',
+        auth: {
+          user: smtpConfig.user,
+          pass: smtpConfig.pass,
+        },
+      }
+    : {
+        host: smtpConfig.host,
+        port: smtpConfig.port,
+        secure: smtpConfig.secure,
+        auth: {
+          user: smtpConfig.user,
+          pass: smtpConfig.pass,
+        },
+      };
+
+  const poolOpts = pool
+    ? {
+        pool: true,
+        maxConnections: 3,
+        maxMessages: 50,
+      }
+    : {};
+
+  return nodemailer.createTransport({
+    ...transportBase,
+    ...poolOpts,
+    connectionTimeout: 5000,
+    greetingTimeout: 5000,
+    socketTimeout: 7500,
+  });
+}
+
+function buildEffectiveFrom(smtpConfig, templateType) {
+  const isGmail = String(smtpConfig.host || '').toLowerCase().includes('gmail.com');
+  const isSecurityEmail = ['forgot_password', 'reset_password', 'reset_password_success', 'change_password'].includes(templateType);
+  let effectiveFrom = smtpConfig.from;
+  if (isGmail) {
+    if (!effectiveFrom || effectiveFrom.includes('contenthub.id')) {
+      effectiveFrom = `ContentHub <${smtpConfig.user}>`;
+    } else if (!isSecurityEmail && effectiveFrom.includes('ContentHub Security')) {
+      effectiveFrom = effectiveFrom.replace('ContentHub Security', 'ContentHub');
+    }
+  }
+  return effectiveFrom || `ContentHub <${smtpConfig.user}>`;
+}
+
 // Helper: Email Notification Service (using SMTP settings or console logger simulation)
-async function sendEmailNotification(to, subject, bodyText, templateType = 'general', htmlContent = null) {
+async function sendEmailNotification(to, subject, bodyText, templateType = 'general', htmlContent = null, options = {}) {
+  const cleanRecipient = String(to || '').trim();
   console.log(`\n📧 [EMAIL DISPATCH - ${templateType.toUpperCase()}]`);
-  console.log(`   To: ${to}`);
+  console.log(`   To: ${cleanRecipient || '(kosong)'}`);
   console.log(`   Subject: ${subject}`);
 
-  let transporter = null;
+  if (!cleanRecipient || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanRecipient) || cleanRecipient.endsWith('@contenthub.id')) {
+    console.warn(`   ⏭️  Lewati pengiriman email karena alamat tujuan tidak valid atau placeholder: ${cleanRecipient}`);
+    return { success: false, delivered: false, skipped: true, reason: 'invalid_or_placeholder_email' };
+  }
+
+  let transporter = options.transporter || null;
+  const shouldCloseTransporter = !options.transporter;
+
   try {
-    const smtpConfig = await resolveSmtpConfig();
+    const smtpConfig = options.smtpConfig || (await resolveSmtpConfig());
 
     if (smtpConfig) {
-      const isGmail = smtpConfig.host.includes('gmail.com');
-      const transportBase = isGmail
-        ? {
-            service: 'gmail',
-            auth: {
-              user: smtpConfig.user,
-              pass: smtpConfig.pass,
-            },
-          }
-        : {
-            host: smtpConfig.host,
-            port: smtpConfig.port,
-            secure: smtpConfig.secure,
-            auth: {
-              user: smtpConfig.user,
-              pass: smtpConfig.pass,
-            },
-          };
-
-      transporter = nodemailer.createTransport({
-        ...transportBase,
-        connectionTimeout: 10000,
-        greetingTimeout: 10000,
-        socketTimeout: 15000,
-      });
-
-      const isSecurityEmail = ['forgot_password', 'reset_password', 'reset_password_success', 'change_password'].includes(templateType);
-      // Untuk Gmail SMTP, alamat From harus selaras dengan akun Gmail terautentikasi agar tidak diblokir/masuk spam
-      let effectiveFrom = smtpConfig.from;
-      if (isGmail) {
-        if (!effectiveFrom || effectiveFrom.includes('contenthub.id')) {
-          effectiveFrom = `ContentHub <${smtpConfig.user}>`;
-        } else if (!isSecurityEmail && effectiveFrom.includes('ContentHub Security')) {
-          effectiveFrom = effectiveFrom.replace('ContentHub Security', 'ContentHub');
-        }
+      if (!transporter) {
+        transporter = createMailTransporter(smtpConfig, { pool: false });
       }
 
       const mailOptions = {
-        from: effectiveFrom,
-        to,
+        from: buildEffectiveFrom(smtpConfig, templateType),
+        replyTo: smtpConfig.user,
+        to: cleanRecipient,
         subject,
         text: bodyText,
       };
@@ -322,9 +349,33 @@ async function sendEmailNotification(to, subject, bodyText, templateType = 'gene
         mailOptions.html = htmlContent;
       }
 
-      const info = await transporter.sendMail(mailOptions);
-      console.log('   ✅ Email BERHASIL TERKIRIM via SMTP ke:', to, '| Message ID:', info.messageId);
-      return { success: true, messageId: info.messageId, delivered: true, source: smtpConfig.source };
+      const SEND_TIMEOUT_MS = 7500;
+      let timeoutHandle = null;
+      const sendPromise = transporter.sendMail(mailOptions);
+      const timeoutPromise = new Promise((_, reject) => {
+        timeoutHandle = setTimeout(() => reject(new Error(`SMTP timeout (${SEND_TIMEOUT_MS}ms)`)), SEND_TIMEOUT_MS);
+      });
+
+      const info = await Promise.race([sendPromise, timeoutPromise]).finally(() => {
+        if (timeoutHandle) clearTimeout(timeoutHandle);
+      });
+
+      const accepted = Array.isArray(info?.accepted) ? info.accepted : [];
+      const rejected = Array.isArray(info?.rejected) ? info.rejected : [];
+      if (rejected.length > 0 && accepted.length === 0) {
+        console.error('   ❌ Penerima ditolak server SMTP:', rejected, '| Response:', info?.response);
+        return { success: false, delivered: false, rejected, response: info?.response };
+      }
+
+      console.log('   ✅ Email BERHASIL TERKIRIM via SMTP ke:', cleanRecipient, '| Accepted:', accepted.join(','), '| Message ID:', info.messageId);
+      return {
+        success: true,
+        messageId: info.messageId,
+        accepted,
+        rejected,
+        delivered: true,
+        source: smtpConfig.source,
+      };
     } else {
       console.log('   ℹ️  [SMTP SIMULATED] Kredensial SMTP belum dikonfigurasi pada Environment Variables Vercel / Pengaturan Email Admin.');
       console.log(`   Simulasi Body:\n${bodyText}\n`);
@@ -334,7 +385,7 @@ async function sendEmailNotification(to, subject, bodyText, templateType = 'gene
     console.error('   ❌ GAGAL Mengirim Email via SMTP:', err.message);
     throw err;
   } finally {
-    if (transporter && typeof transporter.close === 'function') {
+    if (shouldCloseTransporter && transporter && typeof transporter.close === 'function') {
       try {
         transporter.close();
       } catch (_) {}
@@ -1395,6 +1446,32 @@ app.delete('/api/products/:id', async (req, res) => {
 // 4. TRANSAKSI & PEMBUATAN ORDER (ORDERS)
 // ==========================================
 
+// Helper: Resolusi user_id valid dari payload/token JWT/database
+async function resolveValidUserId(rawUserId, reqActor = null) {
+  const parsedBody = rawUserId !== undefined && rawUserId !== null && rawUserId !== '' ? parseInt(rawUserId, 10) : NaN;
+  const parsedActor = reqActor?.userId ? parseInt(reqActor.userId, 10) : NaN;
+  let resolvedUserId = !isNaN(parsedBody) && parsedBody > 0 ? parsedBody : (!isNaN(parsedActor) && parsedActor > 0 ? parsedActor : null);
+
+  if (db.isPostgres && db.isPostgres()) {
+    try {
+      if (resolvedUserId) {
+        const uCheck = await db.query('SELECT id FROM users WHERE id = $1', [resolvedUserId]);
+        if (uCheck.rows.length > 0) return uCheck.rows[0].id;
+      }
+      if (parsedActor && parsedActor !== resolvedUserId) {
+        const aCheck = await db.query('SELECT id FROM users WHERE id = $1', [parsedActor]);
+        if (aCheck.rows.length > 0) return aCheck.rows[0].id;
+      }
+      const firstU = await db.query('SELECT id FROM users ORDER BY id ASC LIMIT 1');
+      return firstU.rows.length ? firstU.rows[0].id : 1;
+    } catch (e) {
+      return resolvedUserId || 1;
+    }
+  }
+
+  return resolvedUserId || 1;
+}
+
 // Helper HTML email invoice & verifikasi pembayaran dengan logo ContentHub
 function buildOrderInvoiceHtml({ title, subtitle, customerName, intro, orderNumber, planLabel, amountNum, channelLabel, statusLabel }) {
   return generateEmailHtml({
@@ -1414,39 +1491,94 @@ function buildOrderInvoiceHtml({ title, subtitle, customerName, intro, orderNumb
   });
 }
 
+// Helper: Kirim email aktivasi pembayaran berhasil (Midtrans Webhook / Admin Mark Paid)
+async function sendOrderPaidNotification(orderIdentifier) {
+  try {
+    let order = null;
+    const store = db.getStore ? db.getStore() : null;
+    if (store) {
+      const ord = store.orders.find((o) => o.order_number === orderIdentifier || o.id === parseInt(orderIdentifier, 10));
+      if (ord) {
+        const u = store.users.find((usr) => usr.id === ord.user_id);
+        const p = store.subscription_plans.find((pl) => pl.id === ord.plan_id);
+        order = {
+          ...ord,
+          customer_name: ord.customer_name || u?.name || 'Pelanggan ContentHub',
+          customer_email: (ord.customer_email && !ord.customer_email.endsWith('@contenthub.id') ? ord.customer_email : u?.email) || '',
+          email_notifications_enabled: u?.email_notifications_enabled !== false,
+          plan_name: p?.name || 'Paket Langganan ContentHub',
+          billing_cycle: p?.billing_cycle || '',
+        };
+      }
+    } else {
+      const isNum = /^\d+$/.test(String(orderIdentifier));
+      const resOrd = await db.query(
+        `SELECT o.*, COALESCE(NULLIF(o.customer_email, 'customer@contenthub.id'), u.email) AS resolved_email,
+                COALESCE(o.customer_name, u.name, 'Pelanggan ContentHub') AS resolved_name,
+                COALESCE(u.email_notifications_enabled, TRUE) AS email_notifications_enabled,
+                sp.name AS plan_name, sp.billing_cycle
+         FROM orders o
+         LEFT JOIN users u ON o.user_id = u.id
+         LEFT JOIN subscription_plans sp ON o.plan_id = sp.id
+         WHERE ${isNum ? 'o.id = $1 OR o.order_number = $2' : 'o.order_number = $1'}
+         LIMIT 1`,
+        isNum ? [parseInt(orderIdentifier, 10), String(orderIdentifier)] : [String(orderIdentifier)]
+      );
+      if (resOrd.rows.length > 0) {
+        const r = resOrd.rows[0];
+        order = {
+          ...r,
+          customer_name: r.resolved_name,
+          customer_email: r.resolved_email,
+        };
+      }
+    }
+
+    if (!order || !order.customer_email || order.email_notifications_enabled === false) {
+      return { attempted: false };
+    }
+
+    const planLabel = order.billing_cycle ? `${order.plan_name} (${order.billing_cycle})` : (order.plan_name || 'Paket ContentHub');
+    const subject = `Pembayaran Berhasil #${order.order_number} - ${order.plan_name || 'Paket ContentHub'}`;
+    const bodyText = `Halo ${order.customer_name},\n\nPembayaran pesanan #${order.order_number} (${planLabel}) sebesar Rp ${Number(order.total_amount || 0).toLocaleString('id-ID')} telah lunas. Paket langganan Anda kini aktif di ContentHub.\n\nSalam,\nTim ContentHub`;
+    const htmlContent = buildOrderInvoiceHtml({
+      title: `Pembayaran Berhasil #${order.order_number}`,
+      subtitle: 'Paket langganan ContentHub Anda kini aktif',
+      customerName: order.customer_name,
+      intro: 'Pembayaran Anda telah kami terima dan paket langganan ContentHub Anda kini aktif:',
+      orderNumber: order.order_number,
+      planLabel,
+      amountNum: order.total_amount,
+      channelLabel: order.payment_channel || order.payment_method,
+      statusLabel: 'Lunas (Aktif)',
+    });
+
+    return await sendEmailNotification(order.customer_email, subject, bodyText, 'invoice', htmlContent);
+  } catch (err) {
+    console.warn('⚠️  Peringatan email aktivasi pembayaran:', err.message);
+    return { attempted: true, delivered: false, error: err.message };
+  }
+}
+
 // POST /api/orders (Buat Pesanan Baru)
 app.post('/api/orders', async (req, res) => {
   try {
-    const { 
-      user_id = 1, 
-      plan_id, 
-      payment_method = 'midtrans', 
-      payment_channel, 
-      customer_name, 
+    const {
+      user_id,
+      plan_id,
+      payment_method = 'midtrans',
+      payment_channel,
+      customer_name,
       customer_email,
-      bank_provider = null 
+      bank_provider = null,
     } = req.body;
 
     if (!plan_id) {
       return res.status(400).json({ success: false, message: 'Parameter plan_id wajib disertakan.' });
     }
 
-    // Resolusi user_id yang valid untuk foreign key orders
-    let resolvedUserId = parseInt(user_id, 10);
-    if (!resolvedUserId || isNaN(resolvedUserId)) {
-      resolvedUserId = 1;
-    }
-    if (db.isPostgres && db.isPostgres()) {
-      try {
-        const uCheck = await db.query('SELECT id FROM users WHERE id = $1', [resolvedUserId]);
-        if (uCheck.rows.length === 0) {
-          const firstU = await db.query('SELECT id FROM users ORDER BY id ASC LIMIT 1');
-          resolvedUserId = firstU.rows.length ? firstU.rows[0].id : 1;
-        }
-      } catch (e) {
-        resolvedUserId = 1;
-      }
-    }
+    const reqActor = extractUserFromRequest(req);
+    const resolvedUserId = await resolveValidUserId(user_id, reqActor);
 
     const store = db.getStore ? db.getStore() : null;
     let plan = null;
@@ -1467,7 +1599,8 @@ app.post('/api/orders', async (req, res) => {
     }
 
     const finalCustomerName = customer_name || user?.name || 'Customer UMKM';
-    const finalCustomerEmail = customer_email || user?.email || 'customer@contenthub.id';
+    const explicitEmail = customer_email && !String(customer_email).endsWith('@contenthub.id') ? customer_email : '';
+    const finalCustomerEmail = explicitEmail || user?.email || '';
     const totalAmount = parseFloat(plan.price);
     const orderNumber = `ORD-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
     const initialStatus = totalAmount === 0 ? 'Paid' : 'Pending';
@@ -1737,6 +1870,7 @@ app.post('/api/payment/midtrans/notification', async (req, res) => {
         } else {
           await db.query(`UPDATE orders SET status = 'Paid', paid_at = $1 WHERE order_number = $2 OR id::text = $2`, [paidAt, orderId]);
         }
+        await sendOrderPaidNotification(orderId);
         console.log(`[Midtrans] Order #${orderId} BERHASIL DIBAYAR.`);
     }
 
@@ -1879,6 +2013,10 @@ app.patch('/api/orders/:id/status', async (req, res) => {
       store.orders[oIndex].paid_at = paidAt;
       db.saveStore();
 
+      if (status === 'Paid') {
+        await sendOrderPaidNotification(store.orders[oIndex].order_number || store.orders[oIndex].id);
+      }
+
       return res.json({
         success: true,
         message: `Status pesanan #${store.orders[oIndex].order_number} berhasil diubah menjadi ${status}.`,
@@ -1898,6 +2036,10 @@ app.patch('/api/orders/:id/status', async (req, res) => {
     const result = await db.query(query, [status, paidAt, trackingStatus, orderIdNum, orderIdStr]);
     if (result.rows.length === 0) {
       return res.status(404).json({ success: false, message: 'Order tidak ditemukan' });
+    }
+
+    if (status === 'Paid') {
+      await sendOrderPaidNotification(result.rows[0].order_number || result.rows[0].id);
     }
 
     res.json({
@@ -2289,7 +2431,7 @@ function buildScheduleEmailHtml({
     .title { font-size: 18px; font-weight: 800; color: #0f172a; margin: 0 0 12px; }
     .btn { display: inline-block; background: ${accentColor}; color: #ffffff !important; padding: 14px 30px; border-radius: 12px; font-weight: 800; font-size: 14px; text-decoration: none; margin: 16px 0 8px; }
     .footer { padding: 22px 28px; background: #f8fafc; border-top: 1px solid #e2e8f0; text-align: center; font-size: 12px; color: #64748b; line-height: 1.6; }
-    .unsub-link { color: #ef4444; text-decoration: underline; font-weight: 600; }
+    .unsub-link { color: #475569; text-decoration: underline; font-weight: 600; }
   </style>
 </head>
 <body>
@@ -2384,8 +2526,6 @@ async function sendScheduleConfirmationEmail({
       return { attempted: false, skippedReason: 'user_unsubscribed' };
     }
 
-    const tier = await getUserSubscriptionTier(user.id);
-    const hasAutoReminder = tier === 'pro' || tier === 'plus' || tier === 'admin';
     const { frontendUrl, backendUrl } = getNotificationUrls();
     const formattedDate = formatScheduleDateTime(scheduledAt);
     const cleanTitle = title || 'Agenda Konten';
@@ -2393,20 +2533,18 @@ async function sendScheduleConfirmationEmail({
     const unsubscribeUrl = `${backendUrl}/api/notifications/unsubscribe?email=${encodeURIComponent(user.email)}&userId=${user.id}`;
 
     const subject = isUpdate
-      ? `🔄 [Jadwal Diperbarui] ${cleanTitle} (${platform})`
-      : `✅ [Jadwal Konten Disimpan] ${cleanTitle} (${platform})`;
+      ? `Jadwal Diperbarui: ${cleanTitle} (${platform})`
+      : `Jadwal Konten Disimpan: ${cleanTitle} (${platform})`;
 
-    const reminderNoteText = hasAutoReminder
-      ? 'Sistem ContentHub juga akan mengirimkan email pengingat 30 menit sebelum dan tepat saat waktu tayang tiba.'
-      : 'Jadwal Anda telah tersimpan di kalender. Upgrade ke Paket Pro atau Plus untuk mengaktifkan pengingat email otomatis menjelang waktu tayang.';
+    const reminderNoteText =
+      'Sistem ContentHub juga akan mengirimkan email pengingat 30 menit sebelum dan tepat saat waktu tayang tiba.';
 
     const textBody = `Halo ${user.name},\n\n${
       isUpdate ? 'Jadwal konten Anda telah diperbarui dan tersimpan.' : 'Jadwal konten Anda berhasil disimpan ke kalender ContentHub.'
-    }\n\nJudul: ${cleanTitle}\nWaktu Tayang: ${formattedDate}\nPlatform: ${platform}\nKategori: ${category}\nStatus: ${status}\n\nCatatan:\n${cleanDesc}\n\n${reminderNoteText}\n\nLihat Kalender: ${frontendUrl}/calendar\nBerhenti Berlangganan: ${unsubscribeUrl}\n\nSalam,\nContentHub Automated Notifier`;
+    }\n\nJudul: ${cleanTitle}\nWaktu Tayang: ${formattedDate}\nPlatform: ${platform}\nKategori: ${category}\nStatus: ${status}\n\nCatatan:\n${cleanDesc}\n\n${reminderNoteText}\n\nLihat Kalender: ${frontendUrl}/calendar\nBerhenti Berlangganan: ${unsubscribeUrl}\n\nSalam,\nTim ContentHub`;
 
-    const footerInfo = hasAutoReminder
-      ? '<strong>Pengingat Otomatis Aktif:</strong> Anda juga akan menerima email pengingat <strong>30 menit sebelum</strong> dan <strong>tepat pada waktu tayang</strong>.'
-      : 'Jadwal Anda telah tersimpan di kalender. Tingkatkan ke <strong>Paket Pro / Plus</strong> untuk mendapatkan pengingat otomatis sebelum dan saat waktu tayang.';
+    const footerInfo =
+      '<strong>Pengingat Otomatis Aktif:</strong> Anda juga akan menerima email pengingat <strong>30 menit sebelum</strong> dan <strong>tepat pada waktu tayang</strong>.';
 
     const htmlBody = buildScheduleEmailHtml({
       badgeText: isUpdate ? 'Jadwal Diperbarui' : 'Jadwal Tersimpan',
@@ -2442,7 +2580,8 @@ async function sendScheduleConfirmationEmail({
   }
 }
 
-let isReminderSweepRunning = false;
+let reminderSweepLockUntil = 0;
+const REMINDER_SWEEP_LOCK_MS = 15000;
 
 async function claimReminderTargets(targets, flagColumn) {
   const claimed = [];
@@ -2499,11 +2638,12 @@ async function releaseReminderTargets(targets, flagColumn) {
   db.saveStore();
 }
 
-async function sendScheduledReminders() {
-  if (isReminderSweepRunning) {
+async function sendScheduledReminders({ priorityUserId = null } = {}) {
+  const startMs = Date.now();
+  if (startMs < reminderSweepLockUntil) {
     return { busy: true, scanned: 0, sent_pre_reminders: 0, sent_due_reminders: 0 };
   }
-  isReminderSweepRunning = true;
+  reminderSweepLockUntil = startMs + REMINDER_SWEEP_LOCK_MS;
 
   const stats = {
     scanned: 0,
@@ -2512,8 +2652,11 @@ async function sendScheduledReminders() {
     skipped_consent: 0,
     skipped_tier: 0,
     simulated_or_failed: 0,
+    deferred: 0,
     notified_items: [],
   };
+
+  let sharedTransporter = null;
 
   try {
     const now = new Date();
@@ -2646,33 +2789,44 @@ async function sendScheduledReminders() {
     }
 
     const uniqueItems = Array.from(groupedMap.values());
+    if (priorityUserId) {
+      const prioId = Number(priorityUserId);
+      uniqueItems.sort((a, b) => {
+        const aMatch = Number(a.user_id) === prioId ? 0 : 1;
+        const bMatch = Number(b.user_id) === prioId ? 0 : 1;
+        return aMatch - bMatch;
+      });
+    }
+
     stats.scanned = uniqueItems.length;
     console.log(`\n🔔 [SCHEDULER] Terdeteksi ${uniqueItems.length} pengingat agenda unik untuk diproses...`);
 
-    const { frontendUrl, backendUrl } = getNotificationUrls();
-
+    const eligibleItems = [];
     for (const item of uniqueItems) {
-      // Validasi 1: Izin User Consent
       if (item.email_notifications_enabled === false) {
         stats.skipped_consent += 1;
         console.log(`   ⏭️  Lewati agenda '${item.title}': User (${item.user_email}) menonaktifkan notifikasi email.`);
         continue;
       }
+      eligibleItems.push(item);
+    }
 
-      // Validasi 2: Paket Pro, Paket Plus, atau Admin (Free tier tidak termasuk pengingat otomatis)
-      const tier = await getUserSubscriptionTier(item.user_id);
-      if (tier !== 'pro' && tier !== 'plus' && tier !== 'admin') {
-        stats.skipped_tier += 1;
-        console.log(`   ⏭️  Lewati agenda '${item.title}': User (${item.user_email}) berada pada paket '${tier}'. Pengingat otomatis aktif untuk Paket Pro, Plus, & Admin.`);
-        continue;
-      }
+    if (eligibleItems.length === 0) return stats;
 
+    const smtpConfig = await resolveSmtpConfig();
+    if (smtpConfig) {
+      sharedTransporter = createMailTransporter(smtpConfig, { pool: true });
+    }
+
+    const { frontendUrl, backendUrl } = getNotificationUrls();
+    const sweepDeadline = startMs + (process.env.VERCEL ? 7800 : 25000);
+    const CONCURRENCY = 4;
+
+    const dispatchSingleReminder = async (item) => {
       const isPreReminder = item.reminder_type === 'pre_reminder';
       const flagCol = isPreReminder ? 'pre_reminder_sent' : 'notification_sent';
       const claimedTargets = await claimReminderTargets(item.targets, flagCol);
-      if (claimedTargets.length === 0) {
-        continue;
-      }
+      if (claimedTargets.length === 0) return;
 
       const scheduleTitle = item.title || 'Agenda Konten';
       const scheduleDesc = item.description && item.description.trim() ? item.description.trim() : 'Tidak ada catatan tambahan.';
@@ -2682,12 +2836,12 @@ async function sendScheduledReminders() {
 
       const minsRemaining = Math.max(1, Math.round((new Date(item.start_time).getTime() - Date.now()) / 60000));
       const subject = isPreReminder
-        ? `⏳ [Pengingat ${minsRemaining} Menit Lagi] ${scheduleTitle} (${schedulePlatform})`
-        : `🔔 [Waktunya Posting] ${scheduleTitle} (${schedulePlatform})`;
+        ? `Pengingat ${minsRemaining} Menit Lagi: ${scheduleTitle} (${schedulePlatform})`
+        : `Waktunya Posting: ${scheduleTitle} (${schedulePlatform})`;
 
       const textBody = isPreReminder
-        ? `Halo ${item.user_name},\n\nPersiapkan konten Anda! Agenda "${scheduleTitle}" akan tayang dalam sekitar ${minsRemaining} menit (${formattedDate}) untuk platform ${schedulePlatform}.\n\nCatatan:\n${scheduleDesc}\n\nBuka Kalender: ${frontendUrl}/calendar\nBerhenti Berlangganan: ${unsubscribeUrl}\n\nSalam,\nContentHub Automated Notifier`
-        : `Halo ${item.user_name},\n\nWaktunya posting! Agenda konten Anda "${scheduleTitle}" telah memasuki waktu tayang (${formattedDate}) untuk platform ${schedulePlatform}.\n\nCatatan:\n${scheduleDesc}\n\nBuka Kalender: ${frontendUrl}/calendar\nBerhenti Berlangganan: ${unsubscribeUrl}\n\nSalam,\nContentHub Automated Notifier`;
+        ? `Halo ${item.user_name},\n\nPersiapkan konten Anda! Agenda "${scheduleTitle}" akan tayang dalam sekitar ${minsRemaining} menit (${formattedDate}) untuk platform ${schedulePlatform}.\n\nCatatan:\n${scheduleDesc}\n\nBuka Kalender: ${frontendUrl}/calendar\nBerhenti Berlangganan: ${unsubscribeUrl}\n\nSalam,\nTim ContentHub`
+        : `Halo ${item.user_name},\n\nWaktunya posting! Agenda konten Anda "${scheduleTitle}" telah memasuki waktu tayang (${formattedDate}) untuk platform ${schedulePlatform}.\n\nCatatan:\n${scheduleDesc}\n\nBuka Kalender: ${frontendUrl}/calendar\nBerhenti Berlangganan: ${unsubscribeUrl}\n\nSalam,\nTim ContentHub`;
 
       const htmlBody = buildScheduleEmailHtml({
         badgeText: isPreReminder ? `Persiapan H-${minsRemaining} Menit` : 'Waktunya Posting',
@@ -2709,17 +2863,23 @@ async function sendScheduledReminders() {
         category: item.category || '',
         description: scheduleDesc,
         calendarUrl: `${frontendUrl}/calendar`,
-        footerInfo: `Anda menerima email pengingat otomatis ini karena akun Anda aktif dan menyetujui notifikasi jadwal ContentHub.`,
+        footerInfo: `Anda menerima email pengingat otomatis ini untuk jadwal konten akun ContentHub Anda.`,
         unsubscribeUrl,
       });
 
       try {
-        const sendRes = await sendEmailNotification(item.user_email, subject, textBody, isPreReminder ? 'pre_reminder' : 'reminder', htmlBody);
+        const sendRes = await sendEmailNotification(
+          item.user_email,
+          subject,
+          textBody,
+          isPreReminder ? 'pre_reminder' : 'reminder',
+          htmlBody,
+          { transporter: sharedTransporter, smtpConfig }
+        );
         if (!sendRes?.delivered) {
-          // Jangan kunci status terkirim jika SMTP belum aktif / mode simulasi
           await releaseReminderTargets(claimedTargets, flagCol);
           stats.simulated_or_failed += 1;
-          continue;
+          return;
         }
         if (isPreReminder) stats.sent_pre_reminders += 1;
         else stats.sent_due_reminders += 1;
@@ -2737,13 +2897,28 @@ async function sendScheduledReminders() {
         stats.simulated_or_failed += 1;
         console.error(`   ❌ Gagal mengirim email notifikasi ke ${item.user_email}:`, errSend.message);
       }
+    };
+
+    for (let i = 0; i < eligibleItems.length; i += CONCURRENCY) {
+      if (Date.now() > sweepDeadline) {
+        stats.deferred += eligibleItems.length - i;
+        break;
+      }
+      const chunk = eligibleItems.slice(i, i + CONCURRENCY);
+      await Promise.allSettled(chunk.map((item) => dispatchSingleReminder(item)));
     }
+
     return stats;
   } catch (err) {
     console.error('Error in sendScheduledReminders:', err.message);
     return { ...stats, error: err.message };
   } finally {
-    isReminderSweepRunning = false;
+    if (sharedTransporter && typeof sharedTransporter.close === 'function') {
+      try {
+        sharedTransporter.close();
+      } catch (_) {}
+    }
+    reminderSweepLockUntil = 0;
   }
 }
 
@@ -2797,7 +2972,10 @@ app.all('/api/notifications/check', async (req, res) => {
     }
 
     lastSweepByUser.set(throttleKey, nowMs);
-    const result = await sendScheduledReminders();
+    const result = await sendScheduledReminders({ priorityUserId: userId });
+    if (result?.busy) {
+      lastSweepByUser.delete(throttleKey);
+    }
     const dueForUser = userId
       ? (result.notified_items || []).filter((it) => Number(it.user_id) === Number(userId))
       : [];
@@ -3022,7 +3200,7 @@ app.get('/api/posts/:id', async (req, res) => {
 app.post('/api/posts', async (req, res) => {
   try {
     const {
-      user_id = 2,
+      user_id,
       judul,
       caption = '',
       platform = 'Instagram',
@@ -3047,21 +3225,7 @@ app.post('/api/posts', async (req, res) => {
 
     // Resolusi user_id yang valid untuk mencegah error foreign key
     const reqActor = extractUserFromRequest(req);
-    let resolvedUserId = parseInt(user_id || reqActor.userId, 10);
-    if (!resolvedUserId || isNaN(resolvedUserId)) {
-      resolvedUserId = 1;
-    }
-    if (db.isPostgres && db.isPostgres()) {
-      try {
-        const uCheck = await db.query('SELECT id FROM users WHERE id = $1', [resolvedUserId]);
-        if (uCheck.rows.length === 0) {
-          const firstU = await db.query('SELECT id FROM users ORDER BY id ASC LIMIT 1');
-          resolvedUserId = firstU.rows.length ? firstU.rows[0].id : 1;
-        }
-      } catch (e) {
-        resolvedUserId = 1;
-      }
-    }
+    const resolvedUserId = await resolveValidUserId(user_id, reqActor);
 
     // VALIDASI TIER: Batasan kuota kalender Paket Free (Maksimal 3 agenda per minggu)
     const userTier = await getUserSubscriptionTier(resolvedUserId);
@@ -3664,7 +3828,7 @@ app.get('/api/schedules/:id', async (req, res) => {
 app.post('/api/schedules', async (req, res) => {
   try {
     const {
-      user_id = 1,
+      user_id,
       title,
       description = '',
       platform = 'Instagram',
@@ -3686,7 +3850,7 @@ app.post('/api/schedules', async (req, res) => {
     }
 
     const reqActor = extractUserFromRequest(req);
-    const resolvedUserId = parseInt(user_id || reqActor.userId, 10) || 1;
+    const resolvedUserId = await resolveValidUserId(user_id, reqActor);
 
     // VALIDASI TIER: Jika Paket Free, batasi maksimal 3 agenda per minggu
     const tier = await getUserSubscriptionTier(resolvedUserId);
